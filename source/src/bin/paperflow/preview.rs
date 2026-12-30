@@ -155,7 +155,7 @@ pub(super) fn main() -> Result<()> {
     let mut app = Paperflow::new();
     let mode = args.get(2).map(String::as_str).unwrap_or("merge");
     if mode == "editor" {
-        app.select_tool(Tool::EditPages);
+        app.select_tool(Tool::CustomSplit);
         let path = PathBuf::from(args.get(5).context("Editor preview requires a PDF path")?);
         app.add_paths([path]);
         app.output = r"C:\Documents\Selected pages.pdf".into();
@@ -305,7 +305,15 @@ mod tests {
         let ctx = egui::Context::default();
         style(&ctx);
         let mut app = Paperflow::new();
-        app.select_tool(Tool::EditPages);
+        for i in 0..4 {
+            frame(&mut app, &ctx, vec![], i as f64 * 0.016);
+        }
+        click(&mut app, &ctx, pos2(96., 335.), 0.07);
+        assert_eq!(
+            app.tool,
+            Tool::CustomSplit,
+            "Custom split should be selectable within the Split section"
+        );
         app.files = vec![FileEntry {
             path: "sample.pdf".into(),
             bytes: 1200,
@@ -318,11 +326,11 @@ mod tests {
             &ctx,
         );
         for i in 0..4 {
-            frame(&mut app, &ctx, vec![], i as f64 * 0.016);
+            frame(&mut app, &ctx, vec![], 0.1 + i as f64 * 0.016);
         }
         assert_eq!(app.editor.kept_count(), 2);
         // Click first page in the visible grid.
-        click(&mut app, &ctx, pos2(344., 400.), 0.1);
+        click(&mut app, &ctx, pos2(344., 400.), 0.2);
         assert_eq!(app.editor.kept_count(), 1);
         assert!(matches!(app.job().unwrap().operation,Operation::Extract{pages} if pages=="2"));
     }

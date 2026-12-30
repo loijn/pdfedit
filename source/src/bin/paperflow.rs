@@ -36,7 +36,7 @@ enum Tool {
     Merge,
     MergeXml,
     ImagesPdf,
-    EditPages,
+    CustomSplit,
     SplitEvery,
     SplitAfter,
     SplitBookmarks,
@@ -107,11 +107,11 @@ impl Tool {
                 option_default: false,
                 needs: "Add one or more images",
             },
-            EditPages => ToolInfo {
-                name: "Manage pages",
-                heading: "Manage PDF pages",
-                description: "Review page previews and choose which pages to keep.",
-                run: "Save selected pages",
+            CustomSplit => ToolInfo {
+                name: "Custom split",
+                heading: "Custom split",
+                description: "Preview every page, then choose which pages to keep or remove.",
+                run: "Save kept pages",
                 first: "",
                 first_hint: "",
                 first_default: "",
@@ -239,7 +239,7 @@ impl Tool {
         self == Self::ImagesPdf
     }
     fn editor(self) -> bool {
-        self == Self::EditPages
+        self == Self::CustomSplit
     }
     fn slot(self) -> usize {
         if self.xml() {
@@ -524,7 +524,7 @@ fn glyph(p: &egui::Painter, c: egui::Pos2, t: Tool, color: Color32) {
             line(5., 0., 8., 3.);
             p.circle_filled(c + vec2(3., -3.), 1.6, color);
         }
-        Tool::EditPages => {
+        Tool::CustomSplit => {
             box_at(-8., -7., 7., 7.);
             box_at(1., -7., 7., 7.);
             box_at(-8., 2., 7., 7.);
@@ -838,7 +838,7 @@ impl Paperflow {
             Tool::ImagesPdf => Operation::ImagesToPdf {
                 size: self.image_size,
             },
-            Tool::EditPages => Operation::Extract {
+            Tool::CustomSplit => Operation::Extract {
                 pages: self.editor.expression()?,
             },
             Tool::MergeXml => Operation::MergeXml {
@@ -1076,16 +1076,14 @@ impl Paperflow {
                     (
                         "SPLIT",
                         &[
+                            Tool::CustomSplit,
                             Tool::SplitEvery,
                             Tool::SplitAfter,
                             Tool::SplitBookmarks,
                             Tool::SplitSize,
                         ][..],
                     ),
-                    (
-                        "EDIT PAGES",
-                        &[Tool::EditPages, Tool::Extract, Tool::Rotate][..],
-                    ),
+                    ("EDIT PAGES", &[Tool::Extract, Tool::Rotate][..]),
                 ] {
                     ui.add_space(4.0);
                     ui.label(RichText::new(group).size(11.5).strong().color(NAV_MUTED));
@@ -1099,7 +1097,7 @@ impl Paperflow {
                     ui.add_space(6.0);
                 }
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                    ui.label(RichText::new("v0.5.0").size(12.0).color(NAV_MUTED));
+                    ui.label(RichText::new("v0.5.1").size(12.0).color(NAV_MUTED));
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(9., 10.), Sense::hover());
                         ui.painter().circle_filled(r.center(), 3.5, MINT);
@@ -1604,7 +1602,10 @@ impl Paperflow {
             if let Some(file) = self.files.first() {
                 caption(ui, format!("{} · {}", file.name(), human_size(file.bytes)));
             } else {
-                caption(ui, "Choose or drag one PDF into the window.");
+                caption(
+                    ui,
+                    "Choose or drag one PDF into the window to preview all its pages.",
+                );
             }
             if !self.files.is_empty() {
                 ui.horizontal(|ui| {

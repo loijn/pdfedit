@@ -1,12 +1,15 @@
-# Paperflow 0.5.0 — native Rust PDF, image and XML workbench
+# Paperflow 0.5.1 — native Rust PDF, image and XML workbench
 An independent Windows PDF, image and XML utility written in Rust, with a graphical app and optional command-line program. It does not use PDFsam's code, copy its interface, or require Java.
 
+## What's new in 0.5.1
+- The visual page picker is now **Custom split**, located in the **SPLIT** sidebar section. Choose one PDF, review its page previews, choose what to keep or remove, and save the kept pages as one new PDF. All previous PDF, XML, and image operations remain unchanged.
+
 ## What's new in 0.5.0
-- **Manage pages:** open one PDF, see a scrollable grid of page thumbnails, click individual pages to keep or remove, or use Keep all / Remove all / Invert. The count updates as pages are selected. Choose a destination and save a new PDF in original page order.
+- **Custom split (formerly Manage pages):** open one PDF, see a scrollable grid of page thumbnails, click individual pages to keep or remove, or use Keep all / Remove all / Invert. The count updates as pages are selected. Choose a destination and save a new PDF in original page order.
 - Thumbnails are rendered on demand in the background using the native Windows PDF rendering API (Windows 10/11). If preview rendering is unavailable, page numbers remain selectable with a warning. The edited file is assembled from original PDF objects, not rendered thumbnails; text, fonts, and source page content remain selectable if originally selectable.
 - **Images to PDF:** mixed-format batch conversion, natural filename sorting and manual order; one page per image, A4 with automatic landscape/portrait orientation or image-size pages. Input aspect ratios are preserved without cropping, EXIF orientation is applied, and transparency is composited onto white. RGB image streams use lossless compression rather than lower-quality JPEG re-encoding.
 - Built-in Rust codecs handle JPEG/JPG, PNG, BMP, TIFF, ICO, PNM (PPM/PGM/PBM/PAM), TGA, DDS, HDR and farbfeld. Additional formats including GIF, WebP, AVIF, HEIC/HEIF, JPEG XR and RAW depend on native Windows codecs installed on the computer. Not every image format or variant can be decoded; unsupported files stop the operation with an error. The first frame/image is used for animated or multi-image inputs; original color profiles, metadata and high bit depth are not guaranteed to be retained. There is a 100-megapixel safety limit per image.
-- Separate queues for standard PDF tools, Manage pages, Images to PDF, and Merge XML. No OCR. Existing PDF and XML functionality is retained.
+- Separate queues for standard PDF tools, Custom split, Images to PDF, and Merge XML. No OCR. Existing PDF and XML functionality is retained.
 
 ## What's new in 0.4.0
 - **Merge XML** is a new, independent operation with its own queue, XML file picker, drag-and-drop, filename sorting, manual ordering, and XML output picker. Switching between PDF and XML retains each input queue.
@@ -26,13 +29,13 @@ An independent Windows PDF, image and XML utility written in Rust, with a graphi
 ## Run on Windows 10/11 x64
 1. Extract the release ZIP normally.
 2. Open **paperflow.exe**.
-3. Select a PDF operation, Manage pages, Images to PDF, or Merge XML. Add matching files or drag them into the window, and verify the queue order.
+3. Select a PDF operation, Custom split, Images to PDF, or Merge XML. Add matching files or drag them into the window, and verify the queue order.
 4. Select a new output PDF or XML, or an existing folder for splits. Use an empty folder for split jobs.
 5. Click the operation button. Open output opens the destination folder; consult the activity log for details.
 No installer, Java, account, network connection or background service is required. The executable is unsigned and uses OpenGL with the system graphics driver.
 
 ## Operations
-- Manage pages: visually pick pages to retain from one PDF. Save to a new PDF without rasterizing the source pages.
+- Custom split: visually pick pages to retain from one PDF. Save to a new PDF without rasterizing the source pages.
 - Images to PDF: combine decoded raster images into a single PDF with one page per input image.
 - Merge XML: combine complete XML documents beneath a single root, optionally labeling sources with filenames.
 - Merge: concatenate PDFs, with natural sort, table of contents, bookmarks and metadata options.
@@ -56,7 +59,7 @@ No installer, Java, account, network connection or background service is require
 ```
 The original element names and schema are not guessed or changed. Multiple input root types and namespaces are supported. XML 1.1, DTDs/entity declarations, and legacy encodings are refused rather than silently converted or expanded. No remote entities are fetched. Source documents are processed one at a time. The optional filename wrappers add provenance and are not a domain-specific invoice schema.
 
-## Visual editor and image conversion limitations
+## Custom split and image conversion limitations
 The visual editor handles page removal/retention, not editing of existing text or annotations. It uses the same page-rebuilding engine as Extract: document-level metadata, original outline trees, accessibility tags, signatures and links to excluded pages may not be retained. Retain original signed documents and images. Image conversion does not create a searchable text layer. Lossless RGB page streams can produce larger PDFs than the original compressed images.
 The Windows renderer and additional installed image codecs were cross-compiled, not directly executed on Windows. Thumbnail behavior was exercised with real PDF pages in the Linux development build (Poppler is used only there).
 
