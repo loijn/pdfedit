@@ -1,5 +1,12 @@
-# Paperflow 0.5.2 — native Rust PDF, image and XML workbench
+# Paperflow 0.5.3 — native Rust PDF, image and XML workbench
 An independent Windows PDF, image and XML utility written in Rust, with a graphical app and optional command-line program. It does not use PDFsam's code, copy its interface, or require Java.
+
+## What's new in 0.5.3 — larger Custom split preview
+- Dedicated two-pane editor: a large preview occupies the majority of the workspace, with a scrollable page list to its right. Click page names to inspect them without changing the keep/remove selection; use checkboxes to keep or remove pages. Keep all, Remove all and Invert are still available.
+- Navigate with the previous/next buttons or enter a page number. Choose Fit page, Fit width, 150% width or 200% width; scroll the enlarged preview to inspect details.
+- Page images render asynchronously at up to 2000 pixels on the longest side. Only the active page is requested, with at most five recently rendered pages cached. Page selection remains available if preview rendering fails.
+- The output path and save action stay accessible at the bottom, and Activity is available in a separate window. The saved PDF still uses original page objects rather than preview images.
+- All earlier operations, including accelerated Images to PDF, remain available.
 
 ## What's new in 0.5.2 — faster Images to PDF
 - Standard grayscale and RGB/YCbCr JPEGs are embedded using their original compressed pixel data, without decoding and re-encoding. All eight EXIF orientations are handled by PDF transformation matrices. JPEG application metadata other than JFIF and Adobe color-transform markers, and comments, is stripped as in the previous raster-based workflow.
@@ -69,7 +76,7 @@ The original element names and schema are not guessed or changed. Multiple input
 
 ## Custom split and image conversion limitations
 The visual editor handles page removal/retention, not editing of existing text or annotations. It uses the same page-rebuilding engine as Extract: document-level metadata, original outline trees, accessibility tags, signatures and links to excluded pages may not be retained. Retain original signed documents and images. Image conversion does not create a searchable text layer. Fallback lossless RGB page streams can produce larger PDFs than original compressed images. Direct JPEG embedding checks headers and scans structurally instead of fully decoding the image, so it is not a comprehensive JPEG integrity validator.
-The Windows renderer and additional installed image codecs were cross-compiled, not directly executed on Windows. Thumbnail behavior was exercised with real PDF pages in the Linux development build (Poppler is used only there).
+The Windows renderer and additional installed image codecs were cross-compiled, not directly executed on Windows. Preview behavior was exercised with real PDF pages in the Linux development build (Poppler is used only there).
 
 ## Metadata and document integrity
 - Preserve the original invoice PDFs and original XML files. Rebuilding a PDF is not a way to preserve the legal validity of digital signatures, and a newly merged PDF is not certified as PDF/A or an original signed e-invoice.

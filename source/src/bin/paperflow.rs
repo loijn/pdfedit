@@ -624,6 +624,7 @@ struct Paperflow {
     last_folder: Option<PathBuf>,
     last_files: Vec<PathBuf>,
     activity_open: bool,
+    editor_activity_open: bool,
 }
 impl Paperflow {
     fn new() -> Self {
@@ -652,6 +653,7 @@ impl Paperflow {
             last_folder: None,
             last_files: Vec::new(),
             activity_open: true,
+            editor_activity_open: false,
         }
     }
     fn busy(&self) -> bool {
@@ -1051,6 +1053,9 @@ impl Paperflow {
                     .inner_margin(Margin::symmetric(14, 20)),
             )
             .show(ctx, |ui| {
+                if ctx.screen_rect().height() < 700. {
+                    ui.spacing_mut().item_spacing.y = 5.;
+                }
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(36., 36.), Sense::hover());
                     document_icon(ui.painter(), r, ACCENT, MINT);
@@ -1097,7 +1102,7 @@ impl Paperflow {
                     ui.add_space(6.0);
                 }
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                    ui.label(RichText::new("v0.5.2").size(12.0).color(NAV_MUTED));
+                    ui.label(RichText::new("v0.5.3").size(12.0).color(NAV_MUTED));
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(9., 10.), Sense::hover());
                         ui.painter().circle_filled(r.center(), 3.5, MINT);
@@ -1573,63 +1578,71 @@ impl Paperflow {
             }
         });
     }
-    fn editor_card(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                heading(ui, "Document pages");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if primary(
-                        ui,
-                        if self.files.is_empty() {
-                            "Choose PDF"
-                        } else {
-                            "Change PDF"
-                        },
-                        vec2(115., 34.),
-                        !self.busy(),
-                    ) {
-                        self.add_dialog();
-                    }
-                    if !self.files.is_empty()
-                        && secondary(ui, "Clear", vec2(62., 34.), !self.busy())
-                    {
-                        self.files.clear();
-                        self.editor.clear();
-                        self.output.clear();
-                    }
-                });
-            });
-            if let Some(file) = self.files.first() {
-                caption(ui, format!("{} · {}", file.name(), human_size(file.bytes)));
-            } else {
-                caption(
+    fn editor_workspace(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Custom split").strong().size(27.).color(INK));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if primary(
                     ui,
-                    "Choose or drag one PDF into the window to preview all its pages.",
-                );
-            }
-            if !self.files.is_empty() {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Save as").size(13.).color(MUTED));
-                    let avail = ui.available_width();
-                    ui.add_enabled_ui(!self.busy(), |ui| {
-                        ui.add_sized(
-                            vec2((avail - 111.).max(100.), 34.),
-                            TextEdit::singleline(&mut self.output)
-                                .margin(Margin::symmetric(8, 6))
-                                .hint_text("Choose a new output PDF"),
-                        );
-                        if secondary(ui, "Browse…", vec2(100., 34.), true) {
-                            self.output_dialog();
-                        }
-                    });
-                });
-            }
-            self.editor
-                .sync(self.files.first().map(|f| f.path.as_path()), ctx);
-            self.editor.poll(ctx);
-            self.editor.show(ui, self.phase == Phase::Running);
+                    if self.files.is_empty() {
+                        "Choose PDF"
+                    } else {
+                        "Change PDF"
+                    },
+                    vec2(115., 34.),
+                    !self.busy(),
+                ) {
+                    self.add_dialog();
+                }
+                if !self.files.is_empty() && secondary(ui, "Clear", vec2(62., 34.), !self.busy()) {
+                    self.files.clear();
+                    self.editor.clear();
+                    self.output.clear();
+                }
+            });
         });
+        if let Some(file) = self.files.first() {
+            label_trunc(
+                ui,
+                format!("{}  ·  {}", file.name(), human_size(file.bytes)),
+                MUTED,
+                14.,
+            );
+        } else {
+            caption(ui, "Choose or drag a PDF into the window.");
+        }
+        self.editor
+            .sync(self.files.first().map(|f| f.path.as_path()), ctx);
+        self.editor.poll(ctx);
+        let height = (ui.available_height() - 49.).max(220.);
+        self.editor.show(ui, self.phase == Phase::Running, height);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Save as").size(13.).color(MUTED));
+            let avail = ui.available_width();
+            ui.add_enabled_ui(!self.busy() && !self.files.is_empty(), |ui| {
+                ui.add_sized(
+                    vec2((avail - 204.).max(100.), 34.),
+                    TextEdit::singleline(&mut self.output)
+                        .margin(Margin::symmetric(8, 6))
+                        .hint_text("Choose a new output PDF"),
+                );
+                if secondary(ui, "Browse…", vec2(100., 34.), true) {
+                    self.output_dialog();
+                }
+            });
+            if secondary(ui, "Activity", vec2(85., 34.), true) {
+                self.editor_activity_open = true;
+                self.activity_open = true;
+            }
+        });
+        if self.editor_activity_open {
+            let mut open = self.editor_activity_open;
+            egui::Window::new("Processing activity")
+                .open(&mut open)
+                .default_width(520.)
+                .show(ctx, |ui| self.activity(ui));
+            self.editor_activity_open = open;
+        }
     }
     fn render(&mut self, ctx: &egui::Context) {
         self.poll();
@@ -1660,6 +1673,10 @@ impl Paperflow {
                     .inner_margin(Margin::symmetric(24, 20)),
             )
             .show(ctx, |ui| {
+                if self.tool.editor() {
+                    self.editor_workspace(ui, ctx);
+                    return;
+                }
                 ScrollArea::vertical()
                     .id_salt("workspace-scroll")
                     .auto_shrink([false, false])
@@ -1669,9 +1686,7 @@ impl Paperflow {
                         ui.label(RichText::new(i.description).size(15.).color(MUTED));
                         ui.add_space(15.);
                         let w = ui.available_width();
-                        if self.tool.editor() {
-                            self.editor_card(ui, ctx);
-                        } else if w >= 640.0 {
+                        if w >= 640.0 {
                             let left = (w * 0.60 - 6.).max(350.);
                             let right = w - left - 12.;
                             ui.horizontal_top(|ui| {
@@ -1692,10 +1707,8 @@ impl Paperflow {
                             ui.add_space(9.);
                             self.settings_card(ui, w);
                         }
-                        if !self.tool.editor() {
-                            ui.add_space(10.);
-                            self.output_card(ui);
-                        }
+                        ui.add_space(10.);
+                        self.output_card(ui);
                         ui.add_space(10.);
                         self.activity(ui);
                         ui.add_space(6.);

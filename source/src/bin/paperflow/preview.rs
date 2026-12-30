@@ -118,7 +118,7 @@ fn screenshot(path: &Path, mut app: Paperflow, width: u32, height: u32) -> Resul
             let path = f.path.clone();
             let r = paperflow::preview_pdf::Renderer::open(&path)?;
             let images = (0..r.count()?)
-                .map(|i| r.render(i, 260))
+                .map(|i| r.render(i, 2000))
                 .collect::<Result<Vec<_>>>()?;
             app.editor.set_mock(&path, images, &ctx);
         }
@@ -329,10 +329,68 @@ mod tests {
             frame(&mut app, &ctx, vec![], 0.1 + i as f64 * 0.016);
         }
         assert_eq!(app.editor.kept_count(), 2);
-        // Click first page in the visible grid.
-        click(&mut app, &ctx, pos2(344., 400.), 0.2);
+        // Selecting a preview must not change the saved-page selection.
+        click(&mut app, &ctx, pos2(1003., 340.), 0.2);
+        assert_eq!(app.editor.selected(), 1);
+        assert_eq!(app.editor.kept_count(), 2);
+        // Checkboxes alone determine what the extraction job keeps.
+        click(&mut app, &ctx, pos2(934., 300.), 0.3);
+        assert_eq!(app.editor.selected(), 1);
         assert_eq!(app.editor.kept_count(), 1);
         assert!(matches!(app.job().unwrap().operation,Operation::Extract{pages} if pages=="2"));
+        click(&mut app, &ctx, pos2(301., 118.), 0.4);
+        assert_eq!(app.editor.selected(), 2);
+        click(&mut app, &ctx, pos2(934., 381.), 0.5);
+        assert!(matches!(app.job().unwrap().operation,Operation::Extract{pages} if pages=="2-3"));
+        click(&mut app, &ctx, pos2(1013., 202.), 0.6);
+        assert_eq!(app.editor.kept_count(), 0);
+        assert!(app.job().is_err());
+        click(&mut app, &ctx, pos2(1070., 202.), 0.7);
+        assert!(matches!(app.job().unwrap().operation,Operation::Extract{pages} if pages=="1-3"));
+    }
+    #[test]
+    fn large_custom_split_list_scrolls_and_selects_independently() {
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let mut app = Paperflow::new();
+        app.select_tool(Tool::CustomSplit);
+        app.files = vec![FileEntry {
+            path: "long.pdf".into(),
+            bytes: 5000,
+        }];
+        app.output = "kept.pdf".into();
+        let im = image::RgbaImage::from_pixel(15, 20, image::Rgba([255, 255, 255, 255]));
+        app.editor
+            .set_mock(Path::new("long.pdf"), vec![im; 56], &ctx);
+        for i in 0..4 {
+            frame(&mut app, &ctx, vec![], i as f64 * 0.016);
+        }
+        frame(
+            &mut app,
+            &ctx,
+            vec![
+                egui::Event::PointerMoved(pos2(1050., 420.)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0., -1900.),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            0.1,
+        );
+        for i in 0..35 {
+            frame(&mut app, &ctx, vec![], 0.12 + i as f64 * 0.016);
+        }
+        click(&mut app, &ctx, pos2(1000., 420.), 0.8);
+        let selected = app.editor.selected();
+        assert!(
+            selected >= 20,
+            "list should scroll far beyond the initial rows; got {selected}"
+        );
+        assert_eq!(app.editor.kept_count(), 55);
+        click(&mut app, &ctx, pos2(934., 420.), 0.9);
+        assert_eq!(app.editor.selected(), selected);
+        assert_eq!(app.editor.kept_count(), 54);
     }
     #[test]
     fn large_image_queue_can_edit_visible_rows() {
