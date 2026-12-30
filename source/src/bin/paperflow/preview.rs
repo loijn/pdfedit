@@ -139,12 +139,29 @@ fn screenshot(path: &Path, mut app: Paperflow, width: u32, height: u32) -> Resul
 pub(super) fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     if args.len() < 2 {
-        println!("Linux build: render the Windows GUI layout with paperflow <preview.png> [empty|merge|split] [width] [height]");
+        println!("Linux build: render the Windows GUI layout with paperflow <preview.png> [empty|merge|split|xml] [width] [height]");
         return Ok(());
     }
     let mut app = Paperflow::new();
     let mode = args.get(2).map(String::as_str).unwrap_or("merge");
-    if mode != "empty" {
+    if mode == "xml" {
+        app.select_tool(Tool::MergeXml);
+        app.files = vec![
+            FileEntry {
+                path: "Documents/1.xml".into(),
+                bytes: 9232,
+            },
+            FileEntry {
+                path: "Documents/2.xml".into(),
+                bytes: 8158,
+            },
+            FileEntry {
+                path: "Documents/10.xml".into(),
+                bytes: 12028,
+            },
+        ];
+        app.output = r"C:\Documents\combined.xml".into();
+    } else if mode != "empty" {
         app.files = vec![
             FileEntry {
                 path: PathBuf::from(r"C:\Documents\Annual report.pdf"),
@@ -221,6 +238,37 @@ mod tests {
         );
     }
     #[test]
+    fn xml_tool_keeps_independent_queue_and_correct_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.pdf");
+        let a = dir.path().join("10.xml");
+        let b = dir.path().join("2.xml");
+        std::fs::write(&p, b"test").unwrap();
+        std::fs::write(&a, b"<invoice/>").unwrap();
+        std::fs::write(&b, b"<invoice/>").unwrap();
+        let mut app = Paperflow::new();
+        app.add_paths([p.clone()]);
+        assert_eq!(app.files.len(), 1);
+        app.select_tool(Tool::MergeXml);
+        assert!(app.files.is_empty());
+        app.add_paths([a.clone(), p, b.clone()]);
+        assert_eq!(app.files.len(), 2);
+        assert_eq!(app.files[0].path, b);
+        assert!(app.output.ends_with(".xml"));
+        let job = app.job().unwrap();
+        assert!(matches!(
+            job.operation,
+            Operation::MergeXml {
+                include_filenames: true
+            }
+        ));
+        assert_eq!(job.files, vec![b, a]);
+        app.select_tool(Tool::Merge);
+        assert_eq!(app.files.len(), 1);
+        app.select_tool(Tool::MergeXml);
+        assert_eq!(app.files.len(), 2);
+    }
+    #[test]
     fn queue_and_navigation_controls() {
         let ctx = egui::Context::default();
         style(&ctx);
@@ -251,7 +299,7 @@ mod tests {
         );
         click(&mut app, &ctx, pos2(742., 293.), 0.2);
         assert_eq!(app.files.len(), 2, "remove button should remove a document");
-        click(&mut app, &ctx, pos2(96., 560.), 0.3);
+        click(&mut app, &ctx, pos2(96., 589.), 0.3);
         assert_eq!(
             app.tool,
             Tool::Rotate,

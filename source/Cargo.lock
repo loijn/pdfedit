@@ -1699,17 +1699,19 @@ dependencies = [
 
 [[package]]
 name = "paperflow"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "eframe",
  "egui",
  "image",
  "lopdf",
+ "quick-xml",
  "rayon",
  "rfd",
  "tempfile",
  "ttf-parser",
+ "xml-rs",
 ]
 
 [[package]]

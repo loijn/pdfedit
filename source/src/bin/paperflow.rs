@@ -31,6 +31,7 @@ const DANGER: Color32 = Color32::from_rgb(157, 49, 56);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tool {
     Merge,
+    MergeXml,
     SplitEvery,
     SplitAfter,
     SplitBookmarks,
@@ -72,6 +73,20 @@ impl Tool {
                 option: "Create bookmarks for each file",
                 option_default: true,
                 needs: "Add one or more PDFs",
+            },
+            MergeXml => ToolInfo {
+                name: "Merge XML",
+                heading: "Merge XML files",
+                description: "Combine complete XML documents into one valid XML file.",
+                run: "Merge XML",
+                first: "",
+                first_hint: "",
+                first_default: "",
+                second: "",
+                second_default: "",
+                option: "Include source filenames",
+                option_default: true,
+                needs: "Add one or more XML files",
             },
             SplitEvery => ToolInfo {
                 name: "Every N pages",
@@ -187,6 +202,23 @@ impl Tool {
             },
         }
     }
+    fn xml(self) -> bool {
+        self == Self::MergeXml
+    }
+    fn extension(self) -> &'static str {
+        if self.xml() {
+            "xml"
+        } else {
+            "pdf"
+        }
+    }
+    fn file_type(self) -> &'static str {
+        if self.xml() {
+            "XML"
+        } else {
+            "PDF"
+        }
+    }
     fn split(self) -> bool {
         matches!(
             self,
@@ -195,7 +227,7 @@ impl Tool {
     }
     fn count_valid(self, n: usize) -> bool {
         match self {
-            Self::Merge => n > 0,
+            Self::Merge | Self::MergeXml => n > 0,
             Self::Mix | Self::BackPages => n == 2,
             _ => n == 1,
         }
@@ -206,12 +238,12 @@ struct FileEntry {
     bytes: u64,
 }
 impl FileEntry {
-    fn from_path(path: PathBuf) -> Option<Self> {
+    fn from_path(path: PathBuf, extension: &str) -> Option<Self> {
         let meta = std::fs::metadata(&path).ok()?;
         if meta.is_file()
             && path
                 .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+                .is_some_and(|e| e.eq_ignore_ascii_case(extension))
         {
             Some(Self {
                 path,
@@ -415,6 +447,12 @@ fn glyph(p: &egui::Painter, c: egui::Pos2, t: Tool, color: Color32) {
             box_at(-8., -7., 10., 12.);
             box_at(-2., -2., 10., 12.);
         }
+        Tool::MergeXml => {
+            line(-2., -7., -8., 0.);
+            line(-8., 0., -2., 7.);
+            line(2., -7., 8., 0.);
+            line(8., 0., 2., 7.);
+        }
         Tool::SplitEvery => {
             box_at(-8., -8., 16., 16.);
             line(-8., 0., 8., 0.);
@@ -488,6 +526,10 @@ enum Phase {
 struct Paperflow {
     tool: Tool,
     files: Vec<FileEntry>,
+    alternate_files: Vec<FileEntry>,
+    xml_auto_sort: bool,
+    xml_filenames: bool,
+    phase_output_type: bool,
     output: String,
     first: String,
     second: String,
@@ -509,6 +551,10 @@ impl Paperflow {
         Self {
             tool: Tool::Merge,
             files: Vec::new(),
+            alternate_files: Vec::new(),
+            xml_auto_sort: true,
+            xml_filenames: true,
+            phase_output_type: false,
             output: String::new(),
             first: t.first_default.into(),
             second: t.second_default.into(),
@@ -533,11 +579,14 @@ impl Paperflow {
             return;
         }
         let i = t.info();
+        if self.tool.xml() != t.xml() {
+            std::mem::swap(&mut self.files, &mut self.alternate_files);
+        }
         self.tool = t;
         self.first = i.first_default.into();
         self.second = i.second_default.into();
         self.option = i.option_default;
-        if t == Tool::Merge && self.auto_sort {
+        if (t == Tool::Merge && self.auto_sort) || (t.xml() && self.xml_auto_sort) {
             self.sort_files();
         }
         self.output.clear();
@@ -555,10 +604,11 @@ impl Paperflow {
                 parent.to_owned()
             } else {
                 let stem = f.path.file_stem().unwrap_or_default().to_string_lossy();
-                let mut p = parent.join(format!("{stem}_paperflow.pdf"));
+                let ext = self.tool.extension();
+                let mut p = parent.join(format!("{stem}_paperflow.{ext}"));
                 let mut i = 2;
                 while p.exists() {
-                    p = parent.join(format!("{stem}_paperflow_{i}.pdf"));
+                    p = parent.join(format!("{stem}_paperflow_{i}.{ext}"));
                     i += 1;
                 }
                 p
@@ -576,18 +626,19 @@ impl Paperflow {
         }
         let mut rejected = 0;
         for p in paths {
-            if let Some(f) = FileEntry::from_path(p) {
+            if let Some(f) = FileEntry::from_path(p, self.tool.extension()) {
                 self.files.push(f)
             } else {
                 rejected += 1
             }
         }
-        if self.tool == Tool::Merge && self.auto_sort {
+        if (self.tool == Tool::Merge && self.auto_sort) || (self.tool.xml() && self.xml_auto_sort) {
             self.sort_files();
         }
         if rejected > 0 {
             self.logs.push(format!(
-                "Skipped {rejected} non-PDF or unavailable file(s)."
+                "Skipped {rejected} non-{} or unavailable file(s).",
+                self.tool.file_type()
             ));
         }
         self.suggest_output();
@@ -595,8 +646,11 @@ impl Paperflow {
     #[cfg(windows)]
     fn add_dialog(&mut self) {
         if let Some(paths) = rfd::FileDialog::new()
-            .set_title("Add PDFs")
-            .add_filter("PDF documents", &["pdf"])
+            .set_title(format!("Add {} files", self.tool.file_type()))
+            .add_filter(
+                format!("{} documents", self.tool.file_type()),
+                &[self.tool.extension()],
+            )
             .pick_files()
         {
             self.add_paths(paths)
@@ -604,22 +658,29 @@ impl Paperflow {
     }
     #[cfg(not(windows))]
     fn add_dialog(&mut self) {
-        self.logs.push(
-            "Drop PDF files into the window; the Windows build includes native file dialogs."
-                .into(),
-        );
+        self.logs.push(format!(
+            "Drop {} files into the window; the Windows build includes native file dialogs.",
+            self.tool.file_type()
+        ));
     }
     #[cfg(windows)]
     fn output_dialog(&mut self) {
         let dlg = rfd::FileDialog::new().set_title(if self.tool.split() {
             "Choose output folder"
         } else {
-            "Save output PDF"
+            if self.tool.xml() {
+                "Save output XML"
+            } else {
+                "Save output PDF"
+            }
         });
         let path = if self.tool.split() {
             dlg.pick_folder()
         } else {
-            let mut dlg = dlg.add_filter("PDF documents", &["pdf"]);
+            let mut dlg = dlg.add_filter(
+                format!("{} documents", self.tool.file_type()),
+                &[self.tool.extension()],
+            );
             let p = Path::new(&self.output);
             if let Some(n) = p.file_name().and_then(|s| s.to_str()) {
                 dlg = dlg.set_file_name(n);
@@ -629,7 +690,7 @@ impl Paperflow {
             }
             dlg.save_file().map(|mut p| {
                 if p.extension().is_none() {
-                    p.set_extension("pdf");
+                    p.set_extension(self.tool.extension());
                 }
                 p
             })
@@ -663,6 +724,9 @@ impl Paperflow {
                 file_bookmarks: self.option,
                 table_of_contents: self.toc,
                 preserve_metadata: self.preserve_metadata,
+            },
+            Tool::MergeXml => Operation::MergeXml {
+                include_filenames: self.xml_filenames,
             },
             Tool::SplitEvery => Operation::SplitEvery {
                 pages: positive(&self.first)?,
@@ -706,7 +770,15 @@ impl Paperflow {
         anyhow::ensure!(!self.output.trim().is_empty(), "Choose an output location");
         let mut output = PathBuf::from(self.output.trim().trim_matches('"'));
         if !self.tool.split() && output.extension().is_none() {
-            output.set_extension("pdf");
+            output.set_extension(self.tool.extension());
+        }
+        if self.tool.xml() {
+            anyhow::ensure!(
+                output
+                    .extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("xml")),
+                "Choose an output filename ending in .xml"
+            );
         }
         Ok(Job {
             files: self.files.iter().map(|f| f.path.clone()).collect(),
@@ -727,6 +799,7 @@ impl Paperflow {
                 return;
             }
         };
+        self.phase_output_type = self.tool.xml();
         self.phase = Phase::Running;
         self.status = "Processing documents…".into();
         self.logs.clear();
@@ -746,7 +819,7 @@ impl Paperflow {
             }))
             .unwrap_or_else(|_| {
                 Err(anyhow!(
-                    "PDF engine stopped unexpectedly. Check the input PDF."
+                    "Processing engine stopped unexpectedly. Check the input files."
                 ))
             });
             let _ = tx.send(Worker::Done(result, start.elapsed().as_secs_f64()));
@@ -766,21 +839,37 @@ impl Paperflow {
                     for w in r.warnings {
                         self.logs.push(format!("Warning: {w}"));
                     }
-                    self.logs.push(format!(
-                        "Done: {} PDF(s), {} pages{} in {:.3}s",
-                        r.files.len(),
-                        r.pages,
-                        if r.toc_pages > 0 {
-                            format!(" ({} contents)", r.toc_pages)
-                        } else {
-                            String::new()
-                        },
-                        secs
-                    ));
+                    if r.xml_documents > 0 {
+                        self.logs.push(format!(
+                            "Done: {} XML files merged into one in {:.3}s",
+                            r.xml_documents, secs
+                        ));
+                    } else {
+                        self.logs.push(format!(
+                            "Done: {} PDF(s), {} pages{} in {:.3}s",
+                            r.files.len(),
+                            r.pages,
+                            if r.toc_pages > 0 {
+                                format!(" ({} contents)", r.toc_pages)
+                            } else {
+                                String::new()
+                            },
+                            secs
+                        ));
+                    }
                     self.last_folder = r.files.first().and_then(|p| p.parent()).map(Path::to_owned);
                     self.last_files = r.files;
                     self.phase = Phase::Finished;
-                    self.status = format!("{} PDF(s) ready · {:.3}s", self.last_files.len(), secs);
+                    self.status = format!(
+                        "{} {} ready · {:.3}s",
+                        self.last_files.len(),
+                        if self.phase_output_type {
+                            "XML file"
+                        } else {
+                            "PDF(s)"
+                        },
+                        secs
+                    );
                     self.rx = None;
                 }
                 Worker::Done(Err(e), _) => {
@@ -856,9 +945,12 @@ impl Paperflow {
                             .color(Color32::WHITE),
                     );
                 });
-                ui.add_space(28.0);
+                ui.add_space(18.0);
                 for (group, tools) in [
-                    ("ORGANIZE", &[Tool::Merge, Tool::Mix, Tool::BackPages][..]),
+                    (
+                        "ORGANIZE",
+                        &[Tool::Merge, Tool::MergeXml, Tool::Mix, Tool::BackPages][..],
+                    ),
                     (
                         "SPLIT",
                         &[
@@ -882,7 +974,7 @@ impl Paperflow {
                     ui.add_space(12.0);
                 }
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                    ui.label(RichText::new("v0.3.0").size(12.0).color(NAV_MUTED));
+                    ui.label(RichText::new("v0.4.0").size(12.0).color(NAV_MUTED));
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(9., 10.), Sense::hover());
                         ui.painter().circle_filled(r.center(), 3.5, MINT);
@@ -973,7 +1065,16 @@ impl Paperflow {
                         .strong(),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if primary(ui, "+ Add PDFs", vec2(112., 34.), !self.busy()) {
+                    if primary(
+                        ui,
+                        if self.tool.xml() {
+                            "+ Add XMLs"
+                        } else {
+                            "+ Add PDFs"
+                        },
+                        vec2(112., 34.),
+                        !self.busy(),
+                    ) {
                         self.add_dialog();
                     }
                     if !self.files.is_empty()
@@ -1038,7 +1139,11 @@ impl Paperflow {
                 ui.painter().text(
                     c + vec2(0., 2.),
                     Align2::CENTER_CENTER,
-                    "Drop PDFs here",
+                    if self.tool.xml() {
+                        "Drop XML files here"
+                    } else {
+                        "Drop PDFs here"
+                    },
                     FontId::proportional(18.0),
                     INK,
                 );
@@ -1148,6 +1253,9 @@ impl Paperflow {
                         if self.tool == Tool::Merge {
                             self.auto_sort = false;
                         }
+                        if self.tool.xml() {
+                            self.xml_auto_sort = false;
+                        }
                     }
                 }
                 ui.add_space(2.0);
@@ -1165,7 +1273,7 @@ impl Paperflow {
         let info = self.tool.info();
         card().show(ui,|ui|{
             ui.set_width(width-36.0);ui.set_min_height(292.0);
-            if self.tool==Tool::Merge {
+            if self.tool==Tool::Merge || self.tool.xml() {
                 ui.spacing_mut().interact_size.y=24.0;
                 ui.spacing_mut().item_spacing.y=5.0;
             }
@@ -1184,7 +1292,10 @@ impl Paperflow {
                     }else{ui.add_sized(vec2(ui.available_width(),33.0),TextEdit::singleline(&mut self.second).margin(Margin::symmetric(8,6)));}
                     ui.add_space(7.0);
                 }
-                if !info.option.is_empty(){ui.checkbox(&mut self.option,info.option);}
+                if self.tool.xml(){
+                    ui.checkbox(&mut self.xml_filenames,"Include source filenames");
+                    if ui.checkbox(&mut self.xml_auto_sort,"Sort filenames naturally").changed() && self.xml_auto_sort {self.sort_files();}
+                }else if !info.option.is_empty(){ui.checkbox(&mut self.option,info.option);}
                 if self.tool==Tool::Merge{
                     ui.checkbox(&mut self.toc,"Add table of contents");
                     ui.checkbox(&mut self.preserve_metadata,"Keep metadata & attachments");
@@ -1193,6 +1304,14 @@ impl Paperflow {
             });
             if self.tool==Tool::Merge{
                 caption(ui,"Clickable contents with filenames and page numbers. Manual moves disable auto-sort.");
+                ui.add_space(4.0);
+            }
+            if self.tool.xml(){
+                caption(ui,if self.xml_filenames{"Each input retains its own XML structure. Source filenames appear as wrapper attributes."}else{"Each original root is placed directly under the combined root."});
+                ui.add_space(6.0);
+                caption(ui,"Output: UTF-8 XML with a single MergedDocuments root.");
+                ui.add_space(4.0);
+                caption(ui,"Digital signatures and source schemas are not guaranteed to remain valid.");
                 ui.add_space(4.0);
             }
             if self.tool==Tool::BackPages{caption(ui,"The first PDF contains the front pages. The second PDF contains the corresponding backs.");}
@@ -1214,7 +1333,11 @@ impl Paperflow {
                 RichText::new(if self.tool.split() {
                     "Destination folder"
                 } else {
-                    "Save as PDF"
+                    if self.tool.xml() {
+                        "Save as XML"
+                    } else {
+                        "Save as PDF"
+                    }
                 })
                 .size(13.)
                 .color(MUTED),

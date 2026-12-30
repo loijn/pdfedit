@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MergedDocuments>
+<Document filename="1.xml">
+
+<Invoice><Number>000001</Number><Description>Hàng hóa mẫu</Description><Amount>123400</Amount></Invoice>
+
+</Document>
+<Document filename="2.xml">
+
+<Invoice><Number>000002</Number><Description>Dịch vụ mẫu</Description><Amount>567800</Amount></Invoice>
+
+</Document>
+</MergedDocuments>

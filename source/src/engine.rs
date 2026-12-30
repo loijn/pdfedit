@@ -12,6 +12,9 @@ use tempfile::NamedTempFile;
 
 #[derive(Clone, Debug)]
 pub enum Operation {
+    MergeXml {
+        include_filenames: bool,
+    },
     Merge {
         file_bookmarks: bool,
         table_of_contents: bool,
@@ -64,6 +67,7 @@ pub struct Job {
 }
 #[derive(Debug, Default)]
 pub struct Report {
+    pub xml_documents: usize,
     pub files: Vec<PathBuf>,
     pub pages: usize,
     pub warnings: Vec<String>,
@@ -398,7 +402,7 @@ impl<'a> Assembler<'a> {
             dictionary! {"EmbeddedFiles"=>dictionary!{"Names"=>Object::Array(names)}},
         );
         catalog.set("AF", Object::Array(associated));
-        let mut info = dictionary! {"Producer"=>Object::string_literal("Paperflow 0.3.0"),"Title"=>Object::string_literal("Merged PDF")};
+        let mut info = dictionary! {"Producer"=>Object::string_literal("Paperflow 0.4.0"),"Title"=>Object::string_literal("Merged PDF")};
         for key in [b"Author".as_slice(), b"Subject", b"Keywords"] {
             let values = sources
                 .iter()
@@ -898,6 +902,9 @@ pub fn run(job: Job, progress: impl Fn(String) + Sync) -> Result<Report> {
         output,
         operation,
     } = job;
+    if let Operation::MergeXml { include_filenames } = &operation {
+        return crate::xml_merge::merge(files, output, *include_filenames, progress);
+    }
     ensure!(!files.is_empty(), "Add at least one PDF");
     match &operation {
         Operation::Merge { .. } => {}
@@ -975,6 +982,7 @@ pub fn run(job: Job, progress: impl Fn(String) + Sync) -> Result<Report> {
     let mut cuts = None;
     let mut single = None;
     match operation {
+        Operation::MergeXml { .. } => unreachable!("XML jobs are dispatched separately"),
         Operation::Merge {
             file_bookmarks,
             table_of_contents,

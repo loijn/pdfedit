@@ -1,4 +1,4 @@
-Paperflow 0.3.0 uses the following Rust crates (including transitive/build dependencies).
+Paperflow 0.4.0 uses the following Rust crates (including transitive/build dependencies).
 Each crate’s supplied license texts are included when available.
 
 ab_glyph-0.2.33 — Apache-2.0 — https://github.com/alexheretic/ab-glyph
@@ -329,3 +329,5 @@ zlib-rs-0.6.10 — Zlib — https://github.com/trifectatechfoundation/zlib-rs
 zune-core-0.5.6 — MIT OR Apache-2.0 OR Zlib — https://github.com/etemesi254/zune-image
 zune-jpeg-0.5.19 — MIT OR Apache-2.0 OR Zlib — https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg
 Authors: caleb <etemesicaleb@gmail.com>
+
+quick-xml-0.41.0 — MIT — https://github.com/tafia/quick-xml
