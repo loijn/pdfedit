@@ -1,5 +1,13 @@
-# Paperflow 0.5.1 — native Rust PDF, image and XML workbench
+# Paperflow 0.5.2 — native Rust PDF, image and XML workbench
 An independent Windows PDF, image and XML utility written in Rust, with a graphical app and optional command-line program. It does not use PDFsam's code, copy its interface, or require Java.
+
+## What's new in 0.5.2 — faster Images to PDF
+- Standard grayscale and RGB/YCbCr JPEGs are embedded using their original compressed pixel data, without decoding and re-encoding. All eight EXIF orientations are handled by PDF transformation matrices. JPEG application metadata other than JFIF and Adobe color-transform markers, and comments, is stripped as in the previous raster-based workflow.
+- Compatible non-interlaced, 8-bit opaque grayscale/RGB PNGs reuse their original IDAT data and a PDF PNG predictor. Chunk CRCs and decompressed row lengths/filter types are validated. Images with alpha, palettes, uncommon encodings and other supported formats use the normal decoder and lossless RGB fallback. No lower-quality JPEG conversion is used.
+- Fallback image decoding and encoding runs in bounded ordered batches of up to four worker threads, using faster lossless zlib compression instead of maximum-level compression. The input order remains unchanged. Fallback files may be somewhat larger.
+- The document queue renders only visible rows, instead of laying out every file on every UI frame. Processing logs show image counts, direct embedding/fallback mode and preparation/assembly/write timing.
+- Benchmark on the same synthetic 56-file JPEG workload (1240×1754 pixels per image, 35.05 MiB input) in the Linux development environment: v0.5.1 105.11 seconds and 96.77 MiB PDF; v0.5.2 0.36 seconds and 35.08 MiB PDF. A 56-file mixed JPEG/opaque-PNG workload took 0.82 seconds in the new build. These are synthetic local measurements, not guarantees for Windows, network storage, or every format. Native Windows preview and codec paths remain untested on Windows.
+- All existing PDF, Custom split, XML and image-conversion options remain available. No OCR.
 
 ## What's new in 0.5.1
 - The visual page picker is now **Custom split**, located in the **SPLIT** sidebar section. Choose one PDF, review its page previews, choose what to keep or remove, and save the kept pages as one new PDF. All previous PDF, XML, and image operations remain unchanged.
@@ -7,7 +15,7 @@ An independent Windows PDF, image and XML utility written in Rust, with a graphi
 ## What's new in 0.5.0
 - **Custom split (formerly Manage pages):** open one PDF, see a scrollable grid of page thumbnails, click individual pages to keep or remove, or use Keep all / Remove all / Invert. The count updates as pages are selected. Choose a destination and save a new PDF in original page order.
 - Thumbnails are rendered on demand in the background using the native Windows PDF rendering API (Windows 10/11). If preview rendering is unavailable, page numbers remain selectable with a warning. The edited file is assembled from original PDF objects, not rendered thumbnails; text, fonts, and source page content remain selectable if originally selectable.
-- **Images to PDF:** mixed-format batch conversion, natural filename sorting and manual order; one page per image, A4 with automatic landscape/portrait orientation or image-size pages. Input aspect ratios are preserved without cropping, EXIF orientation is applied, and transparency is composited onto white. RGB image streams use lossless compression rather than lower-quality JPEG re-encoding.
+- **Images to PDF:** mixed-format batch conversion, natural filename sorting and manual order; one page per image, A4 with automatic landscape/portrait orientation or image-size pages. Input aspect ratios are preserved without cropping, EXIF orientation is applied, and transparency is composited onto white. Compatible compressed images are embedded directly; other image streams use lossless compression rather than lower-quality JPEG re-encoding.
 - Built-in Rust codecs handle JPEG/JPG, PNG, BMP, TIFF, ICO, PNM (PPM/PGM/PBM/PAM), TGA, DDS, HDR and farbfeld. Additional formats including GIF, WebP, AVIF, HEIC/HEIF, JPEG XR and RAW depend on native Windows codecs installed on the computer. Not every image format or variant can be decoded; unsupported files stop the operation with an error. The first frame/image is used for animated or multi-image inputs; original color profiles, metadata and high bit depth are not guaranteed to be retained. There is a 100-megapixel safety limit per image.
 - Separate queues for standard PDF tools, Custom split, Images to PDF, and Merge XML. No OCR. Existing PDF and XML functionality is retained.
 
@@ -60,7 +68,7 @@ No installer, Java, account, network connection or background service is require
 The original element names and schema are not guessed or changed. Multiple input root types and namespaces are supported. XML 1.1, DTDs/entity declarations, and legacy encodings are refused rather than silently converted or expanded. No remote entities are fetched. Source documents are processed one at a time. The optional filename wrappers add provenance and are not a domain-specific invoice schema.
 
 ## Custom split and image conversion limitations
-The visual editor handles page removal/retention, not editing of existing text or annotations. It uses the same page-rebuilding engine as Extract: document-level metadata, original outline trees, accessibility tags, signatures and links to excluded pages may not be retained. Retain original signed documents and images. Image conversion does not create a searchable text layer. Lossless RGB page streams can produce larger PDFs than the original compressed images.
+The visual editor handles page removal/retention, not editing of existing text or annotations. It uses the same page-rebuilding engine as Extract: document-level metadata, original outline trees, accessibility tags, signatures and links to excluded pages may not be retained. Retain original signed documents and images. Image conversion does not create a searchable text layer. Fallback lossless RGB page streams can produce larger PDFs than original compressed images. Direct JPEG embedding checks headers and scans structurally instead of fully decoding the image, so it is not a comprehensive JPEG integrity validator.
 The Windows renderer and additional installed image codecs were cross-compiled, not directly executed on Windows. Thumbnail behavior was exercised with real PDF pages in the Linux development build (Poppler is used only there).
 
 ## Metadata and document integrity
@@ -93,12 +101,13 @@ cargo build --release --locked --bins
 For GNU use a matching MinGW toolchain and cargo build --release --locked --target x86_64-pc-windows-gnu --bins.
 
 ## Validation
+- Direct image-path tests check PNG predictor pixels, standard/progressive/grayscale JPEGs, all eight EXIF orientation matrices, metadata stripping, alpha and palette fallback, invalid inputs, and non-overwrite. A 56-row image-queue interaction test verifies ordering/removal and that the complete queue is passed to the backend. Synthetic workbench benchmarks compare the prior and current release on the same 56 JPEGs.
 - Independent image conversion tests: JPEG, PNG, BMP, TIFF, ICO, PPM and TGA, pixel colors, alpha compositing, EXIF rotation, A4/image-size page dimensions, natural ordering, invalid input and non-overwrite. The selected-page regression test checks original selectable text and rendered page equality. GUI tests exercise page selection, queue reordering, navigation and XML queue independence.
 - XML tests independently parse the merged file and check numerical order, UTF-8/BOM/UTF-16, namespaces, unchanged source root strings and invoice values, CDATA, signature warning, filename escaping, optional filename wrappers, malformed XML/DTD refusal, no-clobber and atomic failure. The GUI test verifies independent PDF/XML queues and correct XML operation selection.
 - Windows x64 GUI and console executables were cross-compiled; their PE architecture and binary types were checked. The native Windows runtime and file dialogs were not directly executed here.
 - Native Linux Rust tests and headless egui interaction tests were run. The GUI preview is rendered from actual egui draw data, not a Windows screenshot.
 - Independent Python tests (ReportLab, PyMuPDF and pypdf) checked all nine PDF operations, pixel-identical source pages, output order, bookmarks, rotations, size caps and overwrite refusal.
 - A synthetic 11-invoice fixture matched the reported workload (23 source pages, 24 with TOC). Every original page was pixel-identical after merging, numerical ordering was correct, all 11 contents links pointed to the correct pages, and 11 XML invoice attachments and 11 XMP streams matched the original bytes. Vietnamese filenames, multiple TOC pages and opt-outs were verified.
-- The tests are in tests/validate_outputs.py, tests/validate_v3.py, tests/validate_xml.py and tests/validate_images.py. The fixture documents are synthetic, not your actual invoices. No direct timing comparison on your PC was available.
+- The tests are in tests/validate_outputs.py, tests/validate_v3.py, tests/validate_xml.py, tests/validate_images.py and tests/validate_fast_images.py. The fixture documents are synthetic, not your actual invoices. No direct timing comparison on your PC was available.
 
 The bundled DejaVu Sans font license is included with the source assets and third-party notices.

@@ -1,4 +1,4 @@
-Paperflow 0.5.1 uses the following Rust crates (including transitive/build dependencies).
+Paperflow 0.5.2 uses the following Rust crates (including transitive/build dependencies).
 Each crate’s supplied license texts are included when available.
 
 ab_glyph-0.2.33 — Apache-2.0 — https://github.com/alexheretic/ab-glyph

@@ -5,3 +5,5 @@ mod native_windows;
 pub mod preview_pdf;
 mod toc;
 mod xml_merge;
+
+mod image_fast;

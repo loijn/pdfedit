@@ -1701,11 +1701,13 @@ dependencies = [
 
 [[package]]
 name = "paperflow"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "anyhow",
+ "crc32fast",
  "eframe",
  "egui",
+ "flate2",
  "image",
  "lopdf",
  "quick-xml",
@@ -1715,6 +1717,8 @@ dependencies = [
  "ttf-parser",
  "windows",
  "xml-rs",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

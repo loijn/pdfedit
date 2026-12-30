@@ -335,6 +335,30 @@ mod tests {
         assert!(matches!(app.job().unwrap().operation,Operation::Extract{pages} if pages=="2"));
     }
     #[test]
+    fn large_image_queue_can_edit_visible_rows() {
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let mut app = Paperflow::new();
+        app.select_tool(Tool::ImagesPdf);
+        app.files = (1..=56)
+            .map(|i| FileEntry {
+                path: format!("{i}.jpg").into(),
+                bytes: 1200,
+            })
+            .collect();
+        app.output = "batch.pdf".into();
+        for i in 0..4 {
+            frame(&mut app, &ctx, vec![], i as f64 * 0.016);
+        }
+        click(&mut app, &ctx, pos2(713., 225.), 0.1);
+        assert_eq!(app.files[0].name(), "2.jpg");
+        assert_eq!(app.files.len(), 56);
+        click(&mut app, &ctx, pos2(742., 293.), 0.2);
+        assert_eq!(app.files.len(), 55);
+        // Output still uses the complete queue, not just the rendered rows.
+        assert_eq!(app.job().unwrap().files.len(), 55);
+    }
+    #[test]
     fn queue_and_navigation_controls() {
         let ctx = egui::Context::default();
         style(&ctx);

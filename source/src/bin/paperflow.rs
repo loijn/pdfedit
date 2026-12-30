@@ -1097,7 +1097,7 @@ impl Paperflow {
                     ui.add_space(6.0);
                 }
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                    ui.label(RichText::new("v0.5.1").size(12.0).color(NAV_MUTED));
+                    ui.label(RichText::new("v0.5.2").size(12.0).color(NAV_MUTED));
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(9., 10.), Sense::hover());
                         ui.painter().circle_filled(r.center(), 3.5, MINT);
@@ -1293,8 +1293,9 @@ impl Paperflow {
                     .id_salt("file-queue")
                     .max_height(196.0)
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for (index, f) in self.files.iter().enumerate() {
+                    .show_rows(ui, 59.0, self.files.len(), |ui, range| {
+                        for index in range {
+                            let f = &self.files[index];
                             let row_color = if index % 2 == 0 {
                                 Color32::from_rgb(249, 251, 252)
                             } else {
@@ -1453,7 +1454,7 @@ impl Paperflow {
                 ui.add_space(4.0);
             }
             if self.tool.images(){
-                caption(ui,"One page per image. A4 fits without cropping; transparency is placed on white paper.");
+                caption(ui,"One page per image. JPEGs and compatible PNGs are embedded directly; transparency is placed on white paper.");
                 ui.add_space(6.0);
                 caption(ui,"First frame of animated or multi-image files. Common formats are built in; others depend on Windows codecs.");
                 ui.add_space(4.0);
