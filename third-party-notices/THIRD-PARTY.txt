@@ -1,0 +1,152 @@
+Paperflow uses the following Rust crates (including transitive/build dependencies).
+Their individual license materials are provided in this directory where supplied by the crate package.
+
+adler2-2.0.1 — 0BSD OR MIT OR Apache-2.0 — https://github.com/oyvindln/adler2
+Authors: Jonas Schievink <jonasschievink@gmail.com>, oyvindln <oyvindln@users.noreply.github.com>
+adler32furious-0.1.2 — MIT OR Apache-2.0 — https://github.com/srijs/adler32furious
+aes-0.8.4 — MIT OR Apache-2.0 — https://github.com/RustCrypto/block-ciphers
+Authors: RustCrypto Developers
+anyhow-1.0.105 — MIT OR Apache-2.0 — https://github.com/dtolnay/anyhow
+Authors: David Tolnay <dtolnay@gmail.com>
+bitflags-1.3.2 — MIT/Apache-2.0 — https://github.com/bitflags/bitflags
+Authors: The Rust Project Developers
+bitflags-2.13.3 — MIT OR Apache-2.0 — https://github.com/bitflags/bitflags
+block-buffer-0.10.4 — MIT OR Apache-2.0 — https://github.com/RustCrypto/utils
+Authors: RustCrypto Developers
+block-padding-0.3.3 — MIT OR Apache-2.0 — https://github.com/RustCrypto/utils
+Authors: RustCrypto Developers
+bytecount-0.6.9 — Apache-2.0/MIT — https://github.com/llogiq/bytecount
+Authors: Andre Bogus <bogusandre@gmail.de>, Joshua Landau <joshua@landau.ws>
+cbc-0.1.2 — MIT OR Apache-2.0 — https://github.com/RustCrypto/block-modes
+Authors: RustCrypto Developers
+cfg-if-1.0.5 — MIT OR Apache-2.0 — https://github.com/rust-lang/cfg-if
+Authors: Alex Crichton <alex@alexcrichton.com>
+cipher-0.4.4 — MIT OR Apache-2.0 — https://github.com/RustCrypto/traits
+Authors: RustCrypto Developers
+core_detect-1.0.0 — MIT/Apache-2.0 — https://github.com/thomcc/core_detect
+Authors: Thom Chiovoloni <chiovolonit@gmail.com>
+cpufeatures-0.2.17 — MIT OR Apache-2.0 — https://github.com/RustCrypto/utils
+Authors: RustCrypto Developers
+crc32fast-1.5.6 — MIT OR Apache-2.0 — https://github.com/srijs/rust-crc32fast
+Authors: Sam Rijs <srijs@airpost.net>, Alex Crichton <alex@alexcrichton.com>
+crossbeam-deque-0.8.8 — MIT OR Apache-2.0 — https://github.com/crossbeam-rs/crossbeam
+crossbeam-epoch-0.9.21 — MIT OR Apache-2.0 — https://github.com/crossbeam-rs/crossbeam
+crossbeam-utils-0.8.23 — MIT OR Apache-2.0 — https://github.com/crossbeam-rs/crossbeam
+crypto-common-0.1.7 — MIT OR Apache-2.0 — https://github.com/RustCrypto/traits
+Authors: RustCrypto Developers
+digest-0.10.7 — MIT OR Apache-2.0 — https://github.com/RustCrypto/traits
+Authors: RustCrypto Developers
+ecb-0.1.2 — MIT — https://github.com/magic-akari/ecb
+Authors: RustCrypto Developers, magic-akari
+either-1.19.0 — MIT OR Apache-2.0 — https://github.com/rayon-rs/either
+encoding_rs-0.8.44 — (Apache-2.0 OR MIT) AND BSD-3-Clause — https://github.com/hsivonen/encoding_rs
+Authors: Henri Sivonen <hsivonen@hsivonen.fi>
+equivalent-1.0.3 — Apache-2.0 OR MIT — https://github.com/indexmap-rs/equivalent
+fastrand-2.5.0 — Apache-2.0 OR MIT — https://github.com/smol-rs/fastrand
+Authors: Stjepan Glavina <stjepang@gmail.com>
+flate2-1.2.0 — MIT OR Apache-2.0 — https://github.com/rust-lang/flate2-rs
+Authors: Alex Crichton <alex@alexcrichton.com>, Josh Triplett <josh@joshtriplett.org>
+generic-array-0.14.7 — MIT — https://github.com/fizyk20/generic-array.git
+Authors: Bartłomiej Kamiński <fizyk20@gmail.com>, Aaron Trent <novacrazy@gmail.com>
+getrandom-0.3.4 — MIT OR Apache-2.0 — https://github.com/rust-random/getrandom
+Authors: The Rand Project Developers
+getrandom-0.4.4 — MIT OR Apache-2.0 — https://github.com/rust-random/getrandom
+Authors: The Rand Project Developers
+hashbrown-0.17.2 — MIT OR Apache-2.0 — https://github.com/rust-lang/hashbrown
+indexmap-2.15.0 — Apache-2.0 OR MIT — https://github.com/indexmap-rs/indexmap
+inout-0.1.4 — MIT OR Apache-2.0 — https://github.com/RustCrypto/utils
+Authors: RustCrypto Developers
+itoa-1.0.19 — MIT OR Apache-2.0 — https://github.com/dtolnay/itoa
+Authors: David Tolnay <dtolnay@gmail.com>
+lazy_static-1.5.1 — MIT OR Apache-2.0 — https://github.com/rust-lang-nursery/lazy-static.rs
+Authors: Marvin Löbel <loebel.marvin@gmail.com>
+log-0.4.35 — MIT OR Apache-2.0 — https://github.com/rust-lang/log
+Authors: The Rust Project Developers
+lopdf-0.38.0 — MIT — https://github.com/J-F-Liu/lopdf.git
+Authors: Junfeng Liu <china.liujunfeng@gmail.com>, Emulator <emulator@hotmail.it>
+md-5-0.10.6 — MIT OR Apache-2.0 — https://github.com/RustCrypto/hashes
+Authors: RustCrypto Developers
+memchr-2.8.4 — Unlicense OR MIT — https://github.com/BurntSushi/memchr
+Authors: Andrew Gallant <jamslam@gmail.com>, bluss
+miniz_oxide-0.9.1 — MIT OR Zlib OR Apache-2.0 — https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide
+Authors: Frommi <daniil.liferenko@gmail.com>, oyvindln <oyvindln@users.noreply.github.com>, Rich Geldreich richgel99@gmail.com
+muldiv-0.2.1 — MIT — https://github.com/sdroege/rust-muldiv
+Authors: Sebastian Dröge <sebastian@centricular.com>
+multiversion_no_op-1.0.0 — Apache-2.0 OR MIT — https://github.com/hsivonen/multiversion_no_op
+Authors: Henri Sivonen <hsivonen@hsivonen.fi>
+native-windows-gui-1.0.13 — MIT — https://github.com/gabdube/native-windows-gui
+Authors: gdube <gdube.475@gmail.com>
+newline-converter-0.2.2 — MIT — https://github.com/spitfire05/rnc/tree/master/crates/newline-converter
+Authors: Michal Borejszo <michael.borejszo@gmail.com>
+nom-8.0.0 — MIT — https://github.com/rust-bakery/nom
+Authors: contact@geoffroycouprie.com
+nom_locate-5.0.0 — MIT — https://github.com/fflorent/nom_locate
+Authors: Florent FAYOLLE <florent.fayolle69@gmail.com>, Christopher Durham <cad97@cad97.com>, Valentin Lorentz <progval+git@progval.net>
+once_cell-1.21.4 — MIT OR Apache-2.0 — https://github.com/matklad/once_cell
+Authors: Aleksey Kladov <aleksey.kladov@gmail.com>
+ppv-lite86-0.2.21 — MIT OR Apache-2.0 — https://github.com/cryptocorrosion/cryptocorrosion
+Authors: The CryptoCorrosion Contributors
+proc-macro2-1.0.113 — MIT OR Apache-2.0 — https://github.com/dtolnay/proc-macro2
+Authors: David Tolnay <dtolnay@gmail.com>, Alex Crichton <alex@alexcrichton.com>
+quote-1.0.47 — MIT OR Apache-2.0 — https://github.com/dtolnay/quote
+Authors: David Tolnay <dtolnay@gmail.com>
+rand-0.9.5 — MIT OR Apache-2.0 — https://github.com/rust-random/rand
+Authors: The Rand Project Developers, The Rust Project Developers
+rand_chacha-0.9.0 — MIT OR Apache-2.0 — https://github.com/rust-random/rand
+Authors: The Rand Project Developers, The Rust Project Developers, The CryptoCorrosion Contributors
+rand_core-0.9.5 — MIT OR Apache-2.0 — https://github.com/rust-random/rand
+Authors: The Rand Project Developers, The Rust Project Developers
+rangemap-1.10.0 — MIT/Apache-2.0 — https://github.com/jeffparsons/rangemap
+Authors: Jeff Parsons <jeff@parsons.io>
+rayon-1.12.0 — MIT OR Apache-2.0 — https://github.com/rayon-rs/rayon
+rayon-core-1.13.0 — MIT OR Apache-2.0 — https://github.com/rayon-rs/rayon
+rustversion-1.0.23 — MIT OR Apache-2.0 — https://github.com/dtolnay/rustversion
+Authors: David Tolnay <dtolnay@gmail.com>
+scopeguard-1.2.0 — MIT OR Apache-2.0 — https://github.com/bluss/scopeguard
+Authors: bluss
+sha2-0.10.9 — MIT OR Apache-2.0 — https://github.com/RustCrypto/hashes
+Authors: RustCrypto Developers
+simd-adler32-0.3.10 — MIT — https://github.com/mcountryman/simd-adler32
+Authors: Marvin Countryman <me@maar.vin>
+simdutf8-0.1.5 — MIT OR Apache-2.0 — https://github.com/rusticstuff/simdutf8
+Authors: Hans Kratz <hans@appfour.com>
+sirocco-0.4.3 — MIT OR Apache-2.0 — https://github.com/srijs/sirocco
+stringprep-0.1.5 — MIT/Apache-2.0 — https://github.com/sfackler/rust-stringprep
+Authors: Steven Fackler <sfackler@gmail.com>
+syn-3.0.12 — MIT OR Apache-2.0 — https://github.com/dtolnay/syn
+Authors: David Tolnay <dtolnay@gmail.com>
+tempfile-3.27.0 — MIT OR Apache-2.0 — https://github.com/Stebalien/tempfile
+Authors: Steven Allen <steven@stebalien.com>, The Rust Project Developers, Ashley Mannix <ashleymannix@live.com.au>, Jason White <me@jasonwhite.io>
+thiserror-2.0.27 — MIT OR Apache-2.0 — https://github.com/dtolnay/thiserror
+Authors: David Tolnay <dtolnay@gmail.com>
+thiserror-impl-2.0.27 — MIT OR Apache-2.0 — https://github.com/dtolnay/thiserror
+Authors: David Tolnay <dtolnay@gmail.com>
+tinyvec-1.13.3 — Zlib OR Apache-2.0 OR MIT — https://github.com/Lokathor/tinyvec
+Authors: Lokathor <zefria@gmail.com>
+ttf-parser-0.25.1 — MIT OR Apache-2.0 — https://github.com/harfbuzz/ttf-parser
+Authors: Caleb Maclennan <caleb@alerque.com>, Laurenz Stampfl <laurenz.stampfl@gmail.com>, Yevhenii Reizner <razrfalcon@gmail.com>, خالد حسني (Khaled Hosny) <khaled@aliftype.com>
+typenum-1.20.1 — MIT OR Apache-2.0 — https://github.com/paholg/typenum
+unicode-bidi-0.3.18 — MIT OR Apache-2.0 — https://github.com/servo/unicode-bidi
+Authors: The Servo Project Developers
+unicode-ident-1.0.27 — (MIT OR Apache-2.0) AND Unicode-3.0 — https://github.com/dtolnay/unicode-ident
+Authors: David Tolnay <dtolnay@gmail.com>
+unicode-normalization-0.1.26 — (MIT OR Apache-2.0) AND Unicode-3.0 — https://github.com/unicode-rs/unicode-normalization
+Authors: kwantam <kwantam@gmail.com>, Manish Goregaokar <manishsmail@gmail.com>
+unicode-properties-0.1.5 — (MIT OR Apache-2.0) AND Unicode-3.0 — https://github.com/unicode-rs/unicode-properties
+Authors: Charles Lew <crlf0710@gmail.com>, Manish Goregaokar <manishsmail@gmail.com>
+unicode-segmentation-1.14.0 — MIT OR Apache-2.0 — https://github.com/unicode-rs/unicode-segmentation
+Authors: kwantam <kwantam@gmail.com>, Manish Goregaokar <manishsmail@gmail.com>
+version_check-0.9.5 — MIT/Apache-2.0 — https://github.com/SergioBenitez/version_check
+Authors: Sergio Benitez <sb@sergio.bz>
+weezl-0.1.12 — MIT OR Apache-2.0 — https://github.com/image-rs/weezl
+Authors: The image-rs Developers
+winapi-0.3.9 — MIT/Apache-2.0 — https://github.com/retep998/winapi-rs
+Authors: Peter Atashian <retep998@gmail.com>
+winapi-build-0.1.1 — MIT — https://github.com/retep998/winapi-rs
+Authors: Peter Atashian <retep998@gmail.com>
+winapi-x86_64-pc-windows-gnu-0.4.0 — MIT/Apache-2.0 — https://github.com/retep998/winapi-rs
+Authors: Peter Atashian <retep998@gmail.com>
+windows-link-0.2.1 — MIT OR Apache-2.0 — https://github.com/microsoft/windows-rs
+windows-sys-0.61.2 — MIT OR Apache-2.0 — https://github.com/microsoft/windows-rs
+zerocopy-0.8.66 — BSD-2-Clause OR Apache-2.0 OR MIT — https://github.com/google/zerocopy
+zlib-rs-0.6.10 — Zlib — https://github.com/trifectatechfoundation/zlib-rs

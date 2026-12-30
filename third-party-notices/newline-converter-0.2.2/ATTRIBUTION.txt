@@ -1,0 +1,2 @@
+Authors: Michal Borejszo <michael.borejszo@gmail.com>
+Declared license: MIT
