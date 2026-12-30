@@ -1,5 +1,12 @@
-# Paperflow 0.4.0 — native Rust PDF and XML workbench
-An independent Windows PDF and XML utility written in Rust, with a graphical app and optional command-line program. It does not use PDFsam's code, copy its interface, or require Java.
+# Paperflow 0.5.0 — native Rust PDF, image and XML workbench
+An independent Windows PDF, image and XML utility written in Rust, with a graphical app and optional command-line program. It does not use PDFsam's code, copy its interface, or require Java.
+
+## What's new in 0.5.0
+- **Manage pages:** open one PDF, see a scrollable grid of page thumbnails, click individual pages to keep or remove, or use Keep all / Remove all / Invert. The count updates as pages are selected. Choose a destination and save a new PDF in original page order.
+- Thumbnails are rendered on demand in the background using the native Windows PDF rendering API (Windows 10/11). If preview rendering is unavailable, page numbers remain selectable with a warning. The edited file is assembled from original PDF objects, not rendered thumbnails; text, fonts, and source page content remain selectable if originally selectable.
+- **Images to PDF:** mixed-format batch conversion, natural filename sorting and manual order; one page per image, A4 with automatic landscape/portrait orientation or image-size pages. Input aspect ratios are preserved without cropping, EXIF orientation is applied, and transparency is composited onto white. RGB image streams use lossless compression rather than lower-quality JPEG re-encoding.
+- Built-in Rust codecs handle JPEG/JPG, PNG, BMP, TIFF, ICO, PNM (PPM/PGM/PBM/PAM), TGA, DDS, HDR and farbfeld. Additional formats including GIF, WebP, AVIF, HEIC/HEIF, JPEG XR and RAW depend on native Windows codecs installed on the computer. Not every image format or variant can be decoded; unsupported files stop the operation with an error. The first frame/image is used for animated or multi-image inputs; original color profiles, metadata and high bit depth are not guaranteed to be retained. There is a 100-megapixel safety limit per image.
+- Separate queues for standard PDF tools, Manage pages, Images to PDF, and Merge XML. No OCR. Existing PDF and XML functionality is retained.
 
 ## What's new in 0.4.0
 - **Merge XML** is a new, independent operation with its own queue, XML file picker, drag-and-drop, filename sorting, manual ordering, and XML output picker. Switching between PDF and XML retains each input queue.
@@ -19,12 +26,14 @@ An independent Windows PDF and XML utility written in Rust, with a graphical app
 ## Run on Windows 10/11 x64
 1. Extract the release ZIP normally.
 2. Open **paperflow.exe**.
-3. Select a PDF operation or Merge XML. Add matching files or drag them into the window, and verify the queue order.
+3. Select a PDF operation, Manage pages, Images to PDF, or Merge XML. Add matching files or drag them into the window, and verify the queue order.
 4. Select a new output PDF or XML, or an existing folder for splits. Use an empty folder for split jobs.
 5. Click the operation button. Open output opens the destination folder; consult the activity log for details.
 No installer, Java, account, network connection or background service is required. The executable is unsigned and uses OpenGL with the system graphics driver.
 
 ## Operations
+- Manage pages: visually pick pages to retain from one PDF. Save to a new PDF without rasterizing the source pages.
+- Images to PDF: combine decoded raster images into a single PDF with one page per input image.
 - Merge XML: combine complete XML documents beneath a single root, optionally labeling sources with filenames.
 - Merge: concatenate PDFs, with natural sort, table of contents, bookmarks and metadata options.
 - Split every N pages, split after listed pages, split at an outline level, or split by maximum serialized size (MiB). A single page exceeding the requested maximum remains a whole page and produces a warning.
@@ -47,6 +56,10 @@ No installer, Java, account, network connection or background service is require
 ```
 The original element names and schema are not guessed or changed. Multiple input root types and namespaces are supported. XML 1.1, DTDs/entity declarations, and legacy encodings are refused rather than silently converted or expanded. No remote entities are fetched. Source documents are processed one at a time. The optional filename wrappers add provenance and are not a domain-specific invoice schema.
 
+## Visual editor and image conversion limitations
+The visual editor handles page removal/retention, not editing of existing text or annotations. It uses the same page-rebuilding engine as Extract: document-level metadata, original outline trees, accessibility tags, signatures and links to excluded pages may not be retained. Retain original signed documents and images. Image conversion does not create a searchable text layer. Lossless RGB page streams can produce larger PDFs than the original compressed images.
+The Windows renderer and additional installed image codecs were cross-compiled, not directly executed on Windows. Thumbnail behavior was exercised with real PDF pages in the Linux development build (Poppler is used only there).
+
 ## Metadata and document integrity
 - Preserve the original invoice PDFs and original XML files. Rebuilding a PDF is not a way to preserve the legal validity of digital signatures, and a newly merged PDF is not certified as PDF/A or an original signed e-invoice.
 - Source metadata is retained as a readable manifest and original XMP as separate embedded files, not merged into a single XMP packet. Document-level attachments are copied where supported; this does not guarantee preservation of every PDF feature or dictionary. External attachments are not fetched.
@@ -58,6 +71,8 @@ The original element names and schema are not guessed or changed. Multiple input
 ## Command line examples (PowerShell)
 ```
 .\paperflow-cli.exe --help
+.\paperflow-cli.exe images-to-pdf combined.pdf --sort-natural 10.jpg 1.png 2.bmp
+.\paperflow-cli.exe images-to-pdf native-size.pdf --image-size picture.png
 .\paperflow-cli.exe merge-xml combined.xml --sort-natural 10.xml 1.xml 2.xml
 .\paperflow-cli.exe merge-xml direct.xml --no-filenames 1.xml 2.xml
 .\paperflow-cli.exe merge result.pdf --toc --bookmarks --sort-natural 10.pdf 1.pdf 2.pdf
@@ -75,11 +90,12 @@ cargo build --release --locked --bins
 For GNU use a matching MinGW toolchain and cargo build --release --locked --target x86_64-pc-windows-gnu --bins.
 
 ## Validation
+- Independent image conversion tests: JPEG, PNG, BMP, TIFF, ICO, PPM and TGA, pixel colors, alpha compositing, EXIF rotation, A4/image-size page dimensions, natural ordering, invalid input and non-overwrite. The selected-page regression test checks original selectable text and rendered page equality. GUI tests exercise page selection, queue reordering, navigation and XML queue independence.
 - XML tests independently parse the merged file and check numerical order, UTF-8/BOM/UTF-16, namespaces, unchanged source root strings and invoice values, CDATA, signature warning, filename escaping, optional filename wrappers, malformed XML/DTD refusal, no-clobber and atomic failure. The GUI test verifies independent PDF/XML queues and correct XML operation selection.
 - Windows x64 GUI and console executables were cross-compiled; their PE architecture and binary types were checked. The native Windows runtime and file dialogs were not directly executed here.
 - Native Linux Rust tests and headless egui interaction tests were run. The GUI preview is rendered from actual egui draw data, not a Windows screenshot.
 - Independent Python tests (ReportLab, PyMuPDF and pypdf) checked all nine PDF operations, pixel-identical source pages, output order, bookmarks, rotations, size caps and overwrite refusal.
 - A synthetic 11-invoice fixture matched the reported workload (23 source pages, 24 with TOC). Every original page was pixel-identical after merging, numerical ordering was correct, all 11 contents links pointed to the correct pages, and 11 XML invoice attachments and 11 XMP streams matched the original bytes. Vietnamese filenames, multiple TOC pages and opt-outs were verified.
-- The tests are in tests/validate_outputs.py, tests/validate_v3.py and tests/validate_xml.py. The fixture documents are synthetic, not your actual invoices. No direct timing comparison on your PC was available.
+- The tests are in tests/validate_outputs.py, tests/validate_v3.py, tests/validate_xml.py and tests/validate_images.py. The fixture documents are synthetic, not your actual invoices. No direct timing comparison on your PC was available.
 
 The bundled DejaVu Sans font license is included with the source assets and third-party notices.

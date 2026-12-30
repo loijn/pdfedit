@@ -6,6 +6,9 @@ use egui::{
     ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2,
 };
 use paperflow::engine::{self, Job, Operation, Report};
+#[path = "paperflow/page_editor.rs"]
+mod page_editor;
+use page_editor::PageEditor;
 use std::{
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver},
@@ -32,6 +35,8 @@ const DANGER: Color32 = Color32::from_rgb(157, 49, 56);
 enum Tool {
     Merge,
     MergeXml,
+    ImagesPdf,
+    EditPages,
     SplitEvery,
     SplitAfter,
     SplitBookmarks,
@@ -87,6 +92,34 @@ impl Tool {
                 option: "Include source filenames",
                 option_default: true,
                 needs: "Add one or more XML files",
+            },
+            ImagesPdf => ToolInfo {
+                name: "Images to PDF",
+                heading: "Images to PDF",
+                description: "Convert and combine images into a single PDF.",
+                run: "Convert to PDF",
+                first: "",
+                first_hint: "",
+                first_default: "A4",
+                second: "",
+                second_default: "",
+                option: "",
+                option_default: false,
+                needs: "Add one or more images",
+            },
+            EditPages => ToolInfo {
+                name: "Manage pages",
+                heading: "Manage PDF pages",
+                description: "Review page previews and choose which pages to keep.",
+                run: "Save selected pages",
+                first: "",
+                first_hint: "",
+                first_default: "",
+                second: "",
+                second_default: "",
+                option: "",
+                option_default: false,
+                needs: "Choose one PDF",
             },
             SplitEvery => ToolInfo {
                 name: "Every N pages",
@@ -202,6 +235,38 @@ impl Tool {
             },
         }
     }
+    fn images(self) -> bool {
+        self == Self::ImagesPdf
+    }
+    fn editor(self) -> bool {
+        self == Self::EditPages
+    }
+    fn slot(self) -> usize {
+        if self.xml() {
+            1
+        } else if self.images() {
+            2
+        } else if self.editor() {
+            3
+        } else {
+            0
+        }
+    }
+    fn accepts(self, path: &Path) -> bool {
+        if self.images() {
+            // The Windows decoder can also handle installed codec formats.
+            return path.extension().is_some_and(|e| {
+                paperflow::images::EXTENSIONS
+                    .iter()
+                    .any(|x| e.eq_ignore_ascii_case(x))
+            }) || (cfg!(windows)
+                && path.extension().is_some_and(|e| {
+                    !e.eq_ignore_ascii_case("pdf") && !e.eq_ignore_ascii_case("xml")
+                }));
+        }
+        path.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case(self.extension()))
+    }
     fn xml(self) -> bool {
         self == Self::MergeXml
     }
@@ -213,7 +278,9 @@ impl Tool {
         }
     }
     fn file_type(self) -> &'static str {
-        if self.xml() {
+        if self.images() {
+            "image"
+        } else if self.xml() {
             "XML"
         } else {
             "PDF"
@@ -227,7 +294,7 @@ impl Tool {
     }
     fn count_valid(self, n: usize) -> bool {
         match self {
-            Self::Merge | Self::MergeXml => n > 0,
+            Self::Merge | Self::MergeXml | Self::ImagesPdf => n > 0,
             Self::Mix | Self::BackPages => n == 2,
             _ => n == 1,
         }
@@ -238,13 +305,9 @@ struct FileEntry {
     bytes: u64,
 }
 impl FileEntry {
-    fn from_path(path: PathBuf, extension: &str) -> Option<Self> {
+    fn from_path(path: PathBuf, tool: Tool) -> Option<Self> {
         let meta = std::fs::metadata(&path).ok()?;
-        if meta.is_file()
-            && path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case(extension))
-        {
+        if meta.is_file() && tool.accepts(&path) {
             Some(Self {
                 path,
                 bytes: meta.len(),
@@ -453,6 +516,20 @@ fn glyph(p: &egui::Painter, c: egui::Pos2, t: Tool, color: Color32) {
             line(2., -7., 8., 0.);
             line(8., 0., 2., 7.);
         }
+        Tool::ImagesPdf => {
+            box_at(-8., -7., 16., 14.);
+            line(-7., 5., -2., 0.);
+            line(-2., 0., 2., 4.);
+            line(2., 4., 5., 0.);
+            line(5., 0., 8., 3.);
+            p.circle_filled(c + vec2(3., -3.), 1.6, color);
+        }
+        Tool::EditPages => {
+            box_at(-8., -7., 7., 7.);
+            box_at(1., -7., 7., 7.);
+            box_at(-8., 2., 7., 7.);
+            box_at(1., 2., 7., 7.);
+        }
         Tool::SplitEvery => {
             box_at(-8., -8., 16., 16.);
             line(-8., 0., 8., 0.);
@@ -526,7 +603,10 @@ enum Phase {
 struct Paperflow {
     tool: Tool,
     files: Vec<FileEntry>,
-    alternate_files: Vec<FileEntry>,
+    saved_queues: [Vec<FileEntry>; 4],
+    image_auto_sort: bool,
+    image_size: paperflow::images::PageSize,
+    editor: PageEditor,
     xml_auto_sort: bool,
     xml_filenames: bool,
     phase_output_type: bool,
@@ -551,7 +631,10 @@ impl Paperflow {
         Self {
             tool: Tool::Merge,
             files: Vec::new(),
-            alternate_files: Vec::new(),
+            saved_queues: std::array::from_fn(|_| Vec::new()),
+            image_auto_sort: true,
+            image_size: paperflow::images::PageSize::A4,
+            editor: PageEditor::default(),
             xml_auto_sort: true,
             xml_filenames: true,
             phase_output_type: false,
@@ -579,14 +662,18 @@ impl Paperflow {
             return;
         }
         let i = t.info();
-        if self.tool.xml() != t.xml() {
-            std::mem::swap(&mut self.files, &mut self.alternate_files);
+        if self.tool.slot() != t.slot() {
+            self.saved_queues[self.tool.slot()] = std::mem::take(&mut self.files);
+            self.files = std::mem::take(&mut self.saved_queues[t.slot()]);
         }
         self.tool = t;
         self.first = i.first_default.into();
         self.second = i.second_default.into();
         self.option = i.option_default;
-        if (t == Tool::Merge && self.auto_sort) || (t.xml() && self.xml_auto_sort) {
+        if (t == Tool::Merge && self.auto_sort)
+            || (t.xml() && self.xml_auto_sort)
+            || (t.images() && self.image_auto_sort)
+        {
             self.sort_files();
         }
         self.output.clear();
@@ -625,19 +712,33 @@ impl Paperflow {
             return;
         }
         let mut rejected = 0;
+        let mut selected_editor = false;
         for p in paths {
-            if let Some(f) = FileEntry::from_path(p, self.tool.extension()) {
+            if let Some(f) = FileEntry::from_path(p, self.tool) {
+                if self.tool.editor() {
+                    if selected_editor {
+                        rejected += 1;
+                        continue;
+                    }
+                    selected_editor = true;
+                    self.files.clear();
+                    self.editor.clear();
+                    self.output.clear();
+                }
                 self.files.push(f)
             } else {
                 rejected += 1
             }
         }
-        if (self.tool == Tool::Merge && self.auto_sort) || (self.tool.xml() && self.xml_auto_sort) {
+        if (self.tool == Tool::Merge && self.auto_sort)
+            || (self.tool.xml() && self.xml_auto_sort)
+            || (self.tool.images() && self.image_auto_sort)
+        {
             self.sort_files();
         }
         if rejected > 0 {
             self.logs.push(format!(
-                "Skipped {rejected} non-{} or unavailable file(s).",
+                "Skipped {rejected} unsupported, unavailable or extra {} file(s).",
                 self.tool.file_type()
             ));
         }
@@ -645,15 +746,24 @@ impl Paperflow {
     }
     #[cfg(windows)]
     fn add_dialog(&mut self) {
-        if let Some(paths) = rfd::FileDialog::new()
-            .set_title(format!("Add {} files", self.tool.file_type()))
-            .add_filter(
+        let mut dialog =
+            rfd::FileDialog::new().set_title(format!("Add {} files", self.tool.file_type()));
+        if self.tool.images() {
+            dialog = dialog
+                .add_filter("Image files", paperflow::images::EXTENSIONS)
+                .add_filter("All files", &["*"]);
+        } else {
+            dialog = dialog.add_filter(
                 format!("{} documents", self.tool.file_type()),
                 &[self.tool.extension()],
-            )
-            .pick_files()
-        {
-            self.add_paths(paths)
+            );
+        }
+        if self.tool.editor() {
+            if let Some(path) = dialog.pick_file() {
+                self.add_paths([path]);
+            }
+        } else if let Some(paths) = dialog.pick_files() {
+            self.add_paths(paths);
         }
     }
     #[cfg(not(windows))]
@@ -678,7 +788,7 @@ impl Paperflow {
             dlg.pick_folder()
         } else {
             let mut dlg = dlg.add_filter(
-                format!("{} documents", self.tool.file_type()),
+                format!("{} documents", if self.tool.xml() { "XML" } else { "PDF" }),
                 &[self.tool.extension()],
             );
             let p = Path::new(&self.output);
@@ -724,6 +834,12 @@ impl Paperflow {
                 file_bookmarks: self.option,
                 table_of_contents: self.toc,
                 preserve_metadata: self.preserve_metadata,
+            },
+            Tool::ImagesPdf => Operation::ImagesToPdf {
+                size: self.image_size,
+            },
+            Tool::EditPages => Operation::Extract {
+                pages: self.editor.expression()?,
             },
             Tool::MergeXml => Operation::MergeXml {
                 include_filenames: self.xml_filenames,
@@ -894,7 +1010,7 @@ impl Paperflow {
     }
     fn nav_item(&mut self, ui: &mut Ui, t: Tool) {
         let (r, response) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+            ui.allocate_exact_size(vec2(ui.available_width(), 31.0), Sense::click());
         let selected = self.tool == t;
         let color = if selected {
             MINT
@@ -908,7 +1024,7 @@ impl Paperflow {
         }
         if selected {
             ui.painter().rect_filled(
-                Rect::from_min_size(r.min + vec2(0.0, 7.0), vec2(3.0, 22.0)),
+                Rect::from_min_size(r.min + vec2(0.0, 5.0), vec2(3.0, 21.0)),
                 2,
                 MINT,
             );
@@ -945,11 +1061,17 @@ impl Paperflow {
                             .color(Color32::WHITE),
                     );
                 });
-                ui.add_space(18.0);
+                ui.add_space(12.0);
                 for (group, tools) in [
                     (
                         "ORGANIZE",
-                        &[Tool::Merge, Tool::MergeXml, Tool::Mix, Tool::BackPages][..],
+                        &[
+                            Tool::Merge,
+                            Tool::MergeXml,
+                            Tool::ImagesPdf,
+                            Tool::Mix,
+                            Tool::BackPages,
+                        ][..],
                     ),
                     (
                         "SPLIT",
@@ -960,9 +1082,12 @@ impl Paperflow {
                             Tool::SplitSize,
                         ][..],
                     ),
-                    ("EDIT PAGES", &[Tool::Extract, Tool::Rotate][..]),
+                    (
+                        "EDIT PAGES",
+                        &[Tool::EditPages, Tool::Extract, Tool::Rotate][..],
+                    ),
                 ] {
-                    ui.add_space(8.0);
+                    ui.add_space(4.0);
                     ui.label(RichText::new(group).size(11.5).strong().color(NAV_MUTED));
                     ui.add_space(3.0);
                     ui.scope(|ui| {
@@ -971,10 +1096,10 @@ impl Paperflow {
                             self.nav_item(ui, *t)
                         }
                     });
-                    ui.add_space(12.0);
+                    ui.add_space(6.0);
                 }
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                    ui.label(RichText::new("v0.4.0").size(12.0).color(NAV_MUTED));
+                    ui.label(RichText::new("v0.5.0").size(12.0).color(NAV_MUTED));
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(9., 10.), Sense::hover());
                         ui.painter().circle_filled(r.center(), 3.5, MINT);
@@ -1027,6 +1152,7 @@ impl Paperflow {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let ready = !self.busy()
                             && self.tool.count_valid(self.files.len())
+                            && (!self.tool.editor() || self.editor.kept_count() > 0)
                             && !self.output.trim().is_empty();
                         if primary(
                             ui,
@@ -1067,7 +1193,9 @@ impl Paperflow {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if primary(
                         ui,
-                        if self.tool.xml() {
+                        if self.tool.images() {
+                            "+ Add images"
+                        } else if self.tool.xml() {
                             "+ Add XMLs"
                         } else {
                             "+ Add PDFs"
@@ -1139,7 +1267,9 @@ impl Paperflow {
                 ui.painter().text(
                     c + vec2(0., 2.),
                     Align2::CENTER_CENTER,
-                    if self.tool.xml() {
+                    if self.tool.images() {
+                        "Drop images here"
+                    } else if self.tool.xml() {
                         "Drop XML files here"
                     } else {
                         "Drop PDFs here"
@@ -1256,6 +1386,9 @@ impl Paperflow {
                         if self.tool.xml() {
                             self.xml_auto_sort = false;
                         }
+                        if self.tool.images() {
+                            self.image_auto_sort = false;
+                        }
                     }
                 }
                 ui.add_space(2.0);
@@ -1273,7 +1406,7 @@ impl Paperflow {
         let info = self.tool.info();
         card().show(ui,|ui|{
             ui.set_width(width-36.0);ui.set_min_height(292.0);
-            if self.tool==Tool::Merge || self.tool.xml() {
+            if self.tool==Tool::Merge || self.tool.xml() || self.tool.images() {
                 ui.spacing_mut().interact_size.y=24.0;
                 ui.spacing_mut().item_spacing.y=5.0;
             }
@@ -1292,7 +1425,14 @@ impl Paperflow {
                     }else{ui.add_sized(vec2(ui.available_width(),33.0),TextEdit::singleline(&mut self.second).margin(Margin::symmetric(8,6)));}
                     ui.add_space(7.0);
                 }
-                if self.tool.xml(){
+                if self.tool.images(){
+                    ui.label(RichText::new("Page size").strong());
+                    ui.horizontal(|ui|{
+                        ui.selectable_value(&mut self.image_size,paperflow::images::PageSize::A4,"A4");
+                        ui.selectable_value(&mut self.image_size,paperflow::images::PageSize::Image,"Image size");
+                    });
+                    if ui.checkbox(&mut self.image_auto_sort,"Sort filenames naturally").changed() && self.image_auto_sort {self.sort_files();}
+                } else if self.tool.xml(){
                     ui.checkbox(&mut self.xml_filenames,"Include source filenames");
                     if ui.checkbox(&mut self.xml_auto_sort,"Sort filenames naturally").changed() && self.xml_auto_sort {self.sort_files();}
                 }else if !info.option.is_empty(){ui.checkbox(&mut self.option,info.option);}
@@ -1312,6 +1452,12 @@ impl Paperflow {
                 caption(ui,"Output: UTF-8 XML with a single MergedDocuments root.");
                 ui.add_space(4.0);
                 caption(ui,"Digital signatures and source schemas are not guaranteed to remain valid.");
+                ui.add_space(4.0);
+            }
+            if self.tool.images(){
+                caption(ui,"One page per image. A4 fits without cropping; transparency is placed on white paper.");
+                ui.add_space(6.0);
+                caption(ui,"First frame of animated or multi-image files. Common formats are built in; others depend on Windows codecs.");
                 ui.add_space(4.0);
             }
             if self.tool==Tool::BackPages{caption(ui,"The first PDF contains the front pages. The second PDF contains the corresponding backs.");}
@@ -1428,6 +1574,61 @@ impl Paperflow {
             }
         });
     }
+    fn editor_card(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                heading(ui, "Document pages");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if primary(
+                        ui,
+                        if self.files.is_empty() {
+                            "Choose PDF"
+                        } else {
+                            "Change PDF"
+                        },
+                        vec2(115., 34.),
+                        !self.busy(),
+                    ) {
+                        self.add_dialog();
+                    }
+                    if !self.files.is_empty()
+                        && secondary(ui, "Clear", vec2(62., 34.), !self.busy())
+                    {
+                        self.files.clear();
+                        self.editor.clear();
+                        self.output.clear();
+                    }
+                });
+            });
+            if let Some(file) = self.files.first() {
+                caption(ui, format!("{} · {}", file.name(), human_size(file.bytes)));
+            } else {
+                caption(ui, "Choose or drag one PDF into the window.");
+            }
+            if !self.files.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Save as").size(13.).color(MUTED));
+                    let avail = ui.available_width();
+                    ui.add_enabled_ui(!self.busy(), |ui| {
+                        ui.add_sized(
+                            vec2((avail - 111.).max(100.), 34.),
+                            TextEdit::singleline(&mut self.output)
+                                .margin(Margin::symmetric(8, 6))
+                                .hint_text("Choose a new output PDF"),
+                        );
+                        if secondary(ui, "Browse…", vec2(100., 34.), true) {
+                            self.output_dialog();
+                        }
+                    });
+                });
+            }
+            self.editor
+                .sync(self.files.first().map(|f| f.path.as_path()), ctx);
+            self.editor.poll(ctx);
+            self.editor.show(ui, self.phase == Phase::Running);
+        });
+    }
     fn render(&mut self, ctx: &egui::Context) {
         self.poll();
         if self.busy() {
@@ -1466,7 +1667,9 @@ impl Paperflow {
                         ui.label(RichText::new(i.description).size(15.).color(MUTED));
                         ui.add_space(15.);
                         let w = ui.available_width();
-                        if w >= 640.0 {
+                        if self.tool.editor() {
+                            self.editor_card(ui, ctx);
+                        } else if w >= 640.0 {
                             let left = (w * 0.60 - 6.).max(350.);
                             let right = w - left - 12.;
                             ui.horizontal_top(|ui| {
@@ -1487,8 +1690,10 @@ impl Paperflow {
                             ui.add_space(9.);
                             self.settings_card(ui, w);
                         }
-                        ui.add_space(10.);
-                        self.output_card(ui);
+                        if !self.tool.editor() {
+                            ui.add_space(10.);
+                            self.output_card(ui);
+                        }
                         ui.add_space(10.);
                         self.activity(ui);
                         ui.add_space(6.);

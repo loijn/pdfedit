@@ -1,3 +1,7 @@
 pub mod engine;
+pub mod images;
+#[cfg(windows)]
+mod native_windows;
+pub mod preview_pdf;
 mod toc;
 mod xml_merge;

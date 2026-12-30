@@ -12,6 +12,9 @@ use tempfile::NamedTempFile;
 
 #[derive(Clone, Debug)]
 pub enum Operation {
+    ImagesToPdf {
+        size: crate::images::PageSize,
+    },
     MergeXml {
         include_filenames: bool,
     },
@@ -402,7 +405,7 @@ impl<'a> Assembler<'a> {
             dictionary! {"EmbeddedFiles"=>dictionary!{"Names"=>Object::Array(names)}},
         );
         catalog.set("AF", Object::Array(associated));
-        let mut info = dictionary! {"Producer"=>Object::string_literal("Paperflow 0.4.0"),"Title"=>Object::string_literal("Merged PDF")};
+        let mut info = dictionary! {"Producer"=>Object::string_literal("Paperflow 0.5.0"),"Title"=>Object::string_literal("Merged PDF")};
         for key in [b"Author".as_slice(), b"Subject", b"Keywords"] {
             let values = sources
                 .iter()
@@ -905,6 +908,9 @@ pub fn run(job: Job, progress: impl Fn(String) + Sync) -> Result<Report> {
     if let Operation::MergeXml { include_filenames } = &operation {
         return crate::xml_merge::merge(files, output, *include_filenames, progress);
     }
+    if let Operation::ImagesToPdf { size } = &operation {
+        return crate::images::convert(files, output, *size, progress);
+    }
     ensure!(!files.is_empty(), "Add at least one PDF");
     match &operation {
         Operation::Merge { .. } => {}
@@ -982,7 +988,9 @@ pub fn run(job: Job, progress: impl Fn(String) + Sync) -> Result<Report> {
     let mut cuts = None;
     let mut single = None;
     match operation {
-        Operation::MergeXml { .. } => unreachable!("XML jobs are dispatched separately"),
+        Operation::MergeXml { .. } | Operation::ImagesToPdf { .. } => {
+            unreachable!("Non-PDF jobs are dispatched separately")
+        }
         Operation::Merge {
             file_bookmarks,
             table_of_contents,

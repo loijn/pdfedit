@@ -1,9 +1,9 @@
 [package]
 name = "paperflow"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 license = "MIT"
-description = "Native Rust PDF and XML operations"
+description = "Native Rust PDF, image, and XML operations"
 
 [dependencies]
 anyhow = "1.0"
@@ -14,13 +14,13 @@ ttf-parser = "0.25"
 quick-xml = "0.41"
 xml-rs = "0.8.29"
 egui = { version = "0.31.1", default-features = false, features = ["default_fonts"] }
+image = { version = "0.25", default-features = false, features = ["png","jpeg","bmp","tiff","ico","pnm","tga","dds","hdr","ff"] }
 
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow"] }
 rfd = { version = "0.15.4", default-features = false }
+windows = { version = "0.58", features = ["Data_Pdf","Foundation","Storage","Storage_Streams","Graphics_Imaging","Win32_System_WinRT"] }
 
-[target.'cfg(not(windows))'.dependencies]
-image = { version = "0.25", default-features = false, features = ["png"] }
 
 [profile.release]
 lto = "thin"

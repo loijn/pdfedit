@@ -1,4 +1,4 @@
-Paperflow 0.4.0 uses the following Rust crates (including transitive/build dependencies).
+Paperflow 0.5.0 uses the following Rust crates (including transitive/build dependencies).
 Each crate’s supplied license texts are included when available.
 
 ab_glyph-0.2.33 — Apache-2.0 — https://github.com/alexheretic/ab-glyph
@@ -331,3 +331,15 @@ zune-jpeg-0.5.19 — MIT OR Apache-2.0 OR Zlib — https://github.com/etemesi254
 Authors: caleb <etemesicaleb@gmail.com>
 
 quick-xml-0.41.0 — MIT — https://github.com/tafia/quick-xml
+
+windows-0.58.0 — MIT OR Apache-2.0 — https://github.com/microsoft/windows-rs
+
+windows-core-0.58.0 — MIT OR Apache-2.0 — https://github.com/microsoft/windows-rs
+
+windows-implement-0.58.0 — MIT OR Apache-2.0 — https://github.com/microsoft/windows-rs
+
+windows-interface-0.58.0 — MIT OR Apache-2.0 — https://github.com/microsoft/windows-rs
+
+windows-result-0.2.0 — MIT OR Apache-2.0 — https://github.com/microsoft/windows-rs
+
+windows-strings-0.1.0 — MIT OR Apache-2.0 — https://github.com/microsoft/windows-rs

@@ -113,6 +113,16 @@ fn screenshot(path: &Path, mut app: Paperflow, width: u32, height: u32) -> Resul
     let ctx = egui::Context::default();
     style(&ctx);
     ctx.set_pixels_per_point(1.0);
+    if app.tool.editor() {
+        if let Some(f) = app.files.first() {
+            let path = f.path.clone();
+            let r = paperflow::preview_pdf::Renderer::open(&path)?;
+            let images = (0..r.count()?)
+                .map(|i| r.render(i, 260))
+                .collect::<Result<Vec<_>>>()?;
+            app.editor.set_mock(&path, images, &ctx);
+        }
+    }
     let mut textures = HashMap::new();
     let mut final_output = None;
     for i in 0..4 {
@@ -139,12 +149,34 @@ fn screenshot(path: &Path, mut app: Paperflow, width: u32, height: u32) -> Resul
 pub(super) fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     if args.len() < 2 {
-        println!("Linux build: render the Windows GUI layout with paperflow <preview.png> [empty|merge|split|xml] [width] [height]");
+        println!("Linux build: render the Windows GUI layout with paperflow <preview.png> [empty|merge|split|xml|images|editor] [width] [height]");
         return Ok(());
     }
     let mut app = Paperflow::new();
     let mode = args.get(2).map(String::as_str).unwrap_or("merge");
-    if mode == "xml" {
+    if mode == "editor" {
+        app.select_tool(Tool::EditPages);
+        let path = PathBuf::from(args.get(5).context("Editor preview requires a PDF path")?);
+        app.add_paths([path]);
+        app.output = r"C:\Documents\Selected pages.pdf".into();
+    } else if mode == "images" {
+        app.select_tool(Tool::ImagesPdf);
+        app.files = vec![
+            FileEntry {
+                path: "Documents/1.jpg".into(),
+                bytes: 923200,
+            },
+            FileEntry {
+                path: "Documents/2.png".into(),
+                bytes: 813600,
+            },
+            FileEntry {
+                path: "Documents/10.tiff".into(),
+                bytes: 2212000,
+            },
+        ];
+        app.output = r"C:\Documents\combined.pdf".into();
+    } else if mode == "xml" {
         app.select_tool(Tool::MergeXml);
         app.files = vec![
             FileEntry {
@@ -269,6 +301,32 @@ mod tests {
         assert_eq!(app.files.len(), 2);
     }
     #[test]
+    fn visual_page_selection_click_updates_extraction_job() {
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let mut app = Paperflow::new();
+        app.select_tool(Tool::EditPages);
+        app.files = vec![FileEntry {
+            path: "sample.pdf".into(),
+            bytes: 1200,
+        }];
+        app.output = "kept.pdf".into();
+        let im = image::RgbaImage::from_pixel(80, 120, image::Rgba([255, 255, 255, 255]));
+        app.editor.set_mock(
+            Path::new("sample.pdf"),
+            vec![im.clone(), im.clone(), im],
+            &ctx,
+        );
+        for i in 0..4 {
+            frame(&mut app, &ctx, vec![], i as f64 * 0.016);
+        }
+        assert_eq!(app.editor.kept_count(), 2);
+        // Click first page in the visible grid.
+        click(&mut app, &ctx, pos2(344., 400.), 0.1);
+        assert_eq!(app.editor.kept_count(), 1);
+        assert!(matches!(app.job().unwrap().operation,Operation::Extract{pages} if pages=="2"));
+    }
+    #[test]
     fn queue_and_navigation_controls() {
         let ctx = egui::Context::default();
         style(&ctx);
@@ -299,7 +357,7 @@ mod tests {
         );
         click(&mut app, &ctx, pos2(742., 293.), 0.2);
         assert_eq!(app.files.len(), 2, "remove button should remove a document");
-        click(&mut app, &ctx, pos2(96., 589.), 0.3);
+        click(&mut app, &ctx, pos2(96., 581.), 0.3);
         assert_eq!(
             app.tool,
             Tool::Rotate,
