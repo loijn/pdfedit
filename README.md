@@ -1,69 +1,61 @@
-# Paperflow 0.2.0 — native Rust PDF workbench
-An independent implementation of the core PDF page-manipulation operations, inspired by the functionality of PDFsam Basic. It does not modify the PDFsam MSI, use the original application's code, copy its interface, or require Java.
+# Paperflow 0.3.0 — native Rust PDF workbench
+An independent Windows PDF utility written in Rust, with a graphical app and optional command-line program. It does not use PDFsam's code, copy its interface, or require Java.
 
-## What's new in 0.2.0
-- Redesigned responsive workspace with a teal/navy sidebar, light document cards, and separate operation settings, output and activity sections.
-- File sizes, file order, per-file up/down/remove controls, a clear drag-and-drop target, and a persistent run/status footer.
-- Native Windows file and folder selection, background processing, copyable activity messages and an open-output button.
-- The PDF engine and CLI logic are unchanged from 0.1.0. All nine operations remain available.
-- GUI rendering uses egui and eframe with OpenGL. A suitable Windows graphics driver is required.
-- The included preview is rendered from the real GUI layout using sample data, not a Windows screenshot.
- 
+## What's new
+- Merge automatically sorts filenames in numerical order (1.pdf, 2.pdf, 10.pdf). Manual up/down moves disable sorting; re-enable the checkbox to sort the current queue.
+- Optional printed table of contents at the front of the merged document, with full filenames, actual output page numbers, clickable entries, and automatic pagination. The embedded DejaVu Sans font supports Vietnamese text. Characters unsupported by the font show a replacement glyph and a warning.
+- Optional sidebar bookmarks for each filename and for the contents page.
+- Merge preserves embedded file attachments (including invoice XML) and original XMP streams as attachments. The generated Paperflow-source-metadata.txt attachment records each original filename, output start page, source Info dictionary values, original text-string bytes, and attachment names. Repeated attachment names are made unique. Common author, subject and keyword strings are retained in the merged PDF's Info dictionary when identical in every source.
+- Grouped, specific compatibility warnings, rather than repeating the same generic message for every input.
+- Detailed read/parse, build and write timings and input/output sizes. Buffered output reduces small filesystem writes; source page streams are copied rather than rasterized. Changes in speed depend on input size, PDF structure and computer.
+- All four merge checkboxes are enabled initially in the GUI. The command line preserves supplied input order and omits TOC unless requested; metadata preservation is on by default.
+
 ## Run on Windows 10/11 x64
 1. Extract the release ZIP normally.
 2. Open **paperflow.exe**.
-3. Add PDF files (or drag them into the window), use the up/down arrow controls to arrange their order, and select an operation.
-4. Choose a new output PDF or, for splits, an existing output folder. Use an empty folder for split jobs.
-5. Click Run operation. Open output opens the produced files' folder. Read the activity log for warnings or errors.
-
-The executable is unsigned. There's no installer, account, updater, background service, or Java runtime. The new graphical frontend is larger than v0.1.0 because it includes its own UI rendering system. The command-line program is optional.
+3. Add PDFs or drag them into the window. Select an operation and verify the queue order.
+4. Select a new output PDF or an existing folder for splits. Use an empty folder for split jobs.
+5. Click the operation button. Open output opens the destination folder; consult the activity log for details.
+No installer, Java, account, network connection or background service is required. The executable is unsigned and uses OpenGL with the system graphics driver.
 
 ## Operations
-- Merge: concatenates the inputs in queue order. Optional new outline entry for each input filename.
+- Merge: concatenate PDFs, with natural sort, table of contents, bookmarks and metadata options.
 - Split every N pages, split after listed pages, split at an outline level, or split by maximum serialized size (MiB). A single page exceeding the requested maximum remains a whole page and produces a warning.
 - Extract: supports ordered, deduplicated ranges such as all, odd, even, 1,3-5,8-, and descending ranges like 5-2.
-- Rotate: changes page rotation by 90/180/270 degrees without rasterizing the document.
+- Rotate: alters page rotation without rasterization.
 - Alternate mix: interleave groups of pages from two PDFs, optionally reverse the second, and retain remaining pages.
 - Insert back pages: interleave equal-length front/back scan PDFs, optionally reversing the backs.
 
-The Rust backend uses lopdf, copies only reachable page objects, preserves compressed streams and inherited page attributes, shares resources within each output, bounds concurrent input loads, and keeps operations off the GUI's main thread. No page imaging or font re-encoding is used for these operations. Outputs use non-overwriting temporary-file writes.
+## Metadata and document integrity
+- Preserve the original invoice PDFs and original XML files. Rebuilding a PDF is not a way to preserve the legal validity of digital signatures, and a newly merged PDF is not certified as PDF/A or an original signed e-invoice.
+- Source metadata is retained as a readable manifest and original XMP as separate embedded files, not merged into a single XMP packet. Document-level attachments are copied where supported; this does not guarantee preservation of every PDF feature or dictionary. External attachments are not fetched.
+- Original outline trees, accessibility structure tags, named destinations, layer settings and certain document-level structures may not be retained; grouped warnings identify detected features. Links to omitted pages may be invalid. Interactive forms in rebuilt PDFs and password-protected PDFs requiring a password are unsupported.
+- The embedded TOC font adds approximately 0.37 MiB to merged files. Source metadata and attachments can add further size. Disable these options if not needed.
+- Split, extract, mix and back-pages rebuild pages without the new merge-only metadata preservation option. Rotation modifies the original document structure in a new PDF and can invalidate signatures.
+- No source files or existing output files are overwritten. Multi-output jobs can leave completed parts if a later part fails.
 
-## Scope and limitations
-- This is an early release, not a complete feature-for-feature replacement for PDFsam Basic. It covers the nine operations listed above, not PDFsam's full preference system or all advanced per-file options.
-- Password-protected PDFs requiring a password and interactive forms in rebuilt PDFs are not supported. Rotation is performed directly on the original document structure and still invalidates digital signatures, as can other edits. Keep originals.
-- Page-rebuilding operations do not preserve all document-level metadata, existing outline trees, named links, attachments, accessibility structures, or optional-content layer settings. Links to omitted pages may be invalid. Use a full-featured PDF tool for documents requiring such preservation.
-- Multi-output operations can leave finished parts in the selected folder if a later part fails; no original files or existing output files are overwritten.
-- The Windows GUI was cross-compiled and verified to be a Windows x64 GUI binary. The new layout was software-rendered from actual egui draw data and inspected at 1180×790 and 950×680. The Windows runtime and native dialogs were not directly tested here. The unchanged Rust engine was exercised via a native Linux CLI.
-- No PDFsam timing baseline was available. The included timings are synthetic tests, not a promise of performance on your machine.
-
-## Build from source
-Install stable Rust with Cargo and the Windows MSVC C++ build tools. From the source folder:
-```
-cargo build --release --locked --bins
-```
-The output is in target/release. For the GNU toolchain on Windows, install the corresponding MinGW toolchain and run cargo build --release --locked --target x86_64-pc-windows-gnu --bins.
-
-The same PDF engine and CLI also build on Linux:
-```
-cargo build --release --locked --bin paperflow-cli
-cargo test --release --locked --test operations
-```
-
-## CLI examples (PowerShell)
+## Command line examples (PowerShell)
 ```
 .\paperflow-cli.exe --help
-.\paperflow-cli.exe merge merged.pdf first.pdf second.pdf
+.\paperflow-cli.exe merge result.pdf --toc --bookmarks --sort-natural 10.pdf 1.pdf 2.pdf
+.\paperflow-cli.exe merge result.pdf --no-metadata first.pdf second.pdf
 .\paperflow-cli.exe extract selected.pdf "1,3-5" input.pdf
 .\paperflow-cli.exe rotate turned.pdf 90 all input.pdf
 .\paperflow-cli.exe split-every C:\output 5 input.pdf
 ```
 
-## Tests performed
-- GUI headless interaction test: operation navigation, move-down and remove controls, and input-count validation.
-- Rust unit/integration tests: range validation, merge, inherited page properties, outline creation, rotation and overwrite protection.
-- Independent Python test using ReportLab, PyMuPDF and pypdf: all nine operation modes, output page counts and ordering, pixel-equivalent renders, bookmark counts, size cap, and output overwrite refusal.
-- Synthetic 500-page vector merge: 0.045 seconds.
-- Synthetic 60-page image-heavy merge, 23.1 MiB input: 0.363 seconds including CLI launch (all 60 pages rendered identically before/after).
-- The test script is in tests/validate_outputs.py. Those Python dependencies are only used for validation, not required to run Paperflow.
-- The prior v0.1.0 benchmark figures above describe the unchanged PDF engine, not a new comparison or GUI startup benchmark.
-- Linux headless preview: cargo run --release --bin paperflow -- preview.png merge 1180 790
+## Build from source
+Install stable Rust with Cargo and Windows MSVC C++ build tools. From the source folder:
+```
+cargo build --release --locked --bins
+```
+For GNU use a matching MinGW toolchain and cargo build --release --locked --target x86_64-pc-windows-gnu --bins.
+
+## Validation
+- Windows x64 GUI and console executables were cross-compiled; their PE architecture and binary types were checked. The native Windows runtime and file dialogs were not directly executed here.
+- Native Linux Rust tests and headless egui interaction tests were run. The GUI preview is rendered from actual egui draw data, not a Windows screenshot.
+- Independent Python tests (ReportLab, PyMuPDF and pypdf) checked all nine PDF operations, pixel-identical source pages, output order, bookmarks, rotations, size caps and overwrite refusal.
+- A synthetic 11-invoice fixture matched the reported workload (23 source pages, 24 with TOC). Every original page was pixel-identical after merging, numerical ordering was correct, all 11 contents links pointed to the correct pages, and 11 XML invoice attachments and 11 XMP streams matched the original bytes. Vietnamese filenames, multiple TOC pages and opt-outs were verified.
+- The tests are in tests/validate_outputs.py and tests/validate_v3.py. The fixture documents are synthetic, not your actual invoices. No direct timing comparison on your PC was available.
+
+The bundled DejaVu Sans font license is included with the source assets and third-party notices.

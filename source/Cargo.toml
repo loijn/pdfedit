@@ -1,6 +1,6 @@
 [package]
 name = "paperflow"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 description = "Native Rust PDF page operations"
@@ -10,6 +10,7 @@ anyhow = "1.0"
 lopdf = { version = "0.38", default-features = false, features = ["rayon"] }
 rayon = "1.10"
 tempfile = "3.20"
+ttf-parser = "0.25"
 egui = { version = "0.31.1", default-features = false, features = ["default_fonts"] }
 
 [target.'cfg(windows)'.dependencies]

@@ -42,6 +42,8 @@ fn assemble_rotate_and_no_clobber() {
         output: output.clone(),
         operation: Operation::Merge {
             file_bookmarks: true,
+            table_of_contents: false,
+            preserve_metadata: true,
         },
     };
     let report = run(job.clone(), |_| {}).unwrap();
@@ -78,5 +80,33 @@ fn assemble_rotate_and_no_clobber() {
             .as_i64()
             .unwrap(),
         180
+    );
+}
+
+#[test]
+fn natural_filename_order() {
+    let mut names = vec![
+        "10.pdf",
+        "4.pdf",
+        "11.pdf",
+        "1.pdf",
+        "2.pdf",
+        "0002.pdf",
+        "file20.pdf",
+        "file3.pdf",
+    ];
+    names.sort_by(|a, b| paperflow::engine::natural_cmp(a, b));
+    assert_eq!(
+        names,
+        vec![
+            "1.pdf",
+            "2.pdf",
+            "0002.pdf",
+            "4.pdf",
+            "10.pdf",
+            "11.pdf",
+            "file3.pdf",
+            "file20.pdf"
+        ]
     );
 }

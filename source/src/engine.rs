@@ -2,9 +2,11 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId};
 use rayon::prelude::*;
 use std::{
-    collections::{HashMap, HashSet},
-    io::Write,
+    cmp::Ordering,
+    collections::{BTreeMap, HashMap, HashSet},
+    io::{BufWriter, Write},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 use tempfile::NamedTempFile;
 
@@ -12,6 +14,8 @@ use tempfile::NamedTempFile;
 pub enum Operation {
     Merge {
         file_bookmarks: bool,
+        table_of_contents: bool,
+        preserve_metadata: bool,
     },
     SplitEvery {
         pages: usize,
@@ -63,6 +67,10 @@ pub struct Report {
     pub files: Vec<PathBuf>,
     pub pages: usize,
     pub warnings: Vec<String>,
+    pub toc_pages: usize,
+    pub read_time: Duration,
+    pub build_time: Duration,
+    pub write_time: Duration,
 }
 struct Source {
     doc: Document,
@@ -247,7 +255,190 @@ impl<'a> Assembler<'a> {
         }
         Ok(copy)
     }
-    fn assemble(mut self, order: &[Page], bookmarks: bool) -> Result<Document> {
+    fn preserve_metadata(
+        &mut self,
+        catalog: &mut Dictionary,
+        toc_pages: usize,
+        warnings: &mut Vec<String>,
+    ) -> Result<()> {
+        let sources = self.sources;
+        let mut attached: BTreeMap<Vec<u8>, ObjectId> = BTreeMap::new();
+        let mut used = HashSet::new();
+        let mut manifest=String::from("Paperflow source metadata\nEach section describes an original source, not a signature or certification of the merged PDF.\n");
+        let mut offset = toc_pages + 1;
+        let mut skipped = Vec::new();
+        for (index, src) in sources.iter().enumerate() {
+            let source_name = filename(&src.path);
+            manifest.push_str(&format!(
+                "\nSource {}: {}\nPages: {} (starts on output page {})\n",
+                index + 1,
+                source_name,
+                src.pages.len(),
+                offset
+            ));
+            offset += src.pages.len();
+            if let Some(info) = src
+                .doc
+                .trailer
+                .get(b"Info")
+                .ok()
+                .and_then(|o| resolve(&src.doc, o))
+                .and_then(|o| o.as_dict().ok())
+            {
+                for (key, value) in info.iter() {
+                    let v = resolve(&src.doc, value).unwrap_or(value);
+                    let decoded = lopdf::decode_text_string(v).unwrap_or_else(|_| format!("{v:?}"));
+                    manifest.push_str(&format!(
+                        "Info {}: {:?}\n",
+                        String::from_utf8_lossy(key),
+                        decoded
+                    ));
+                    if let Ok(raw) = v.as_str() {
+                        manifest.push_str(&format!(
+                            "  raw hex: {}\n",
+                            raw.iter().map(|b| format!("{b:02X}")).collect::<String>()
+                        ));
+                    }
+                }
+            }
+            let old = src.doc.catalog()?;
+            if let Some(meta) = old
+                .get(b"Metadata")
+                .ok()
+                .and_then(|o| resolve(&src.doc, o))
+                .and_then(|o| o.as_stream().ok())
+            {
+                match meta.get_plain_content() {
+                    Ok(bytes) => {
+                        let n = unique_attachment(
+                            &mut used,
+                            &format!("{:03}_{}.xmp", index + 1, source_name),
+                            index,
+                        );
+                        let id = embedded(&mut self.out, &n, "application/xml", bytes, "Source")?;
+                        attached.insert(utf16(&n), id);
+                        manifest.push_str(&format!("Original XMP: {n}\n"));
+                    }
+                    Err(_) => skipped.push(source_name.clone()),
+                }
+            }
+            let mut candidates = Vec::new();
+            if let Some(names) = old
+                .get(b"Names")
+                .ok()
+                .and_then(|o| resolve(&src.doc, o))
+                .and_then(|o| o.as_dict().ok())
+            {
+                if let Ok(tree) = names.get(b"EmbeddedFiles") {
+                    collect_file_tree(&src.doc, tree, 0, &mut HashSet::new(), &mut candidates);
+                }
+            }
+            if let Some(af) = old
+                .get(b"AF")
+                .ok()
+                .and_then(|o| resolve(&src.doc, o))
+                .and_then(|o| o.as_array().ok())
+            {
+                candidates.extend(af.iter().map(|o| (None, o)));
+            }
+            let mut seen = HashSet::new();
+            for (hint, spec) in candidates {
+                if let Ok(id) = spec.as_reference() {
+                    if !seen.insert(id) {
+                        continue;
+                    }
+                }
+                let Some(d) = resolve(&src.doc, spec).and_then(|o| o.as_dict().ok()) else {
+                    skipped.push(source_name.clone());
+                    continue;
+                };
+                if !d.has(b"EF") {
+                    skipped.push(source_name.clone());
+                    continue;
+                }
+                let original = d
+                    .get(b"UF")
+                    .or_else(|_| d.get(b"F"))
+                    .ok()
+                    .and_then(|o| resolve(&src.doc, o))
+                    .and_then(|o| lopdf::decode_text_string(o).ok())
+                    .or(hint)
+                    .unwrap_or_else(|| "attachment".into());
+                let new = unique_attachment(&mut used, &original, index);
+                let mut copied = self.dict(index, d, 0)?;
+                copied.set("Type", "Filespec");
+                copied.set("F", Object::string_literal(new.as_bytes().to_vec()));
+                copied.set("UF", Object::string_literal(utf16(&new)));
+                if !copied.has(b"AFRelationship") {
+                    copied.set("AFRelationship", "Unspecified");
+                }
+                let id = self.out.add_object(copied);
+                attached.insert(utf16(&new), id);
+                manifest.push_str(&format!("Attachment: {:?} -> {:?}\n", original, new));
+            }
+        }
+        let n = unique_attachment(&mut used, "Paperflow-source-metadata.txt", 0);
+        let id = embedded(
+            &mut self.out,
+            &n,
+            "text/plain",
+            manifest.into_bytes(),
+            "Data",
+        )?;
+        attached.insert(utf16(&n), id);
+        let mut names = Vec::new();
+        let mut associated = Vec::new();
+        for (n, id) in attached {
+            names.push(Object::string_literal(n));
+            names.push(Object::Reference(id));
+            associated.push(Object::Reference(id));
+        }
+        catalog.set(
+            "Names",
+            dictionary! {"EmbeddedFiles"=>dictionary!{"Names"=>Object::Array(names)}},
+        );
+        catalog.set("AF", Object::Array(associated));
+        let mut info = dictionary! {"Producer"=>Object::string_literal("Paperflow 0.3.0"),"Title"=>Object::string_literal("Merged PDF")};
+        for key in [b"Author".as_slice(), b"Subject", b"Keywords"] {
+            let values = sources
+                .iter()
+                .map(|src| {
+                    src.doc
+                        .trailer
+                        .get(b"Info")
+                        .ok()
+                        .and_then(|o| resolve(&src.doc, o))
+                        .and_then(|o| o.as_dict().ok())
+                        .and_then(|d| d.get(key).ok())
+                        .and_then(|o| resolve(&src.doc, o))
+                        .and_then(|o| o.as_str().ok())
+                })
+                .collect::<Vec<_>>();
+            if let Some(Some(first)) = values.first() {
+                if values.iter().all(|v| *v == Some(*first)) {
+                    info.set(key.to_vec(), Object::string_literal(first.to_vec()));
+                }
+            }
+        }
+        let id = self.out.add_object(info);
+        self.out.trailer.set("Info", id);
+        skipped.sort();
+        skipped.dedup();
+        if !skipped.is_empty() {
+            warnings.push(format!("{} PDF(s) had unreadable metadata or external/unsupported attachments; originals should be retained ({}).",skipped.len(),skipped.iter().take(3).cloned().collect::<Vec<_>>().join(", ")));
+        }
+        Ok(())
+    }
+    fn assemble(self, order: &[Page], bookmarks: bool) -> Result<Document> {
+        Ok(self.assemble_full(order, bookmarks, false, false)?.0)
+    }
+    fn assemble_full(
+        mut self,
+        order: &[Page],
+        bookmarks: bool,
+        toc: bool,
+        preserve: bool,
+    ) -> Result<(Document, usize, Vec<String>)> {
         ensure!(!order.is_empty(), "No output pages");
         let mut kids = Vec::with_capacity(order.len());
         for &(s, p) in order {
@@ -280,24 +471,49 @@ impl<'a> Assembler<'a> {
             copied.set("Parent", self.pages_root);
             self.out.objects.insert(new, Object::Dictionary(copied));
         }
-        self.out.objects.insert(self.pages_root,Object::Dictionary(dictionary!{
-            "Type"=>"Pages", "Kids"=>Object::Array(kids.iter().copied().map(Object::Reference).collect()),
-            "Count"=>order.len() as i64
-        }));
+        let mut seen = HashSet::new();
+        let entries: Vec<_> = order
+            .iter()
+            .zip(&kids)
+            .enumerate()
+            .filter_map(|(offset, (&(s, _), &page))| {
+                seen.insert(s).then(|| crate::toc::Entry {
+                    name: filename(&self.sources[s].path),
+                    offset,
+                    page,
+                })
+            })
+            .collect();
+        let (toc_kids, mut warnings) = if toc {
+            crate::toc::add(&mut self.out, self.pages_root, &entries)?
+        } else {
+            (vec![], vec![])
+        };
+        let toc_pages = toc_kids.len();
+        let full_kids: Vec<_> = toc_kids
+            .iter()
+            .chain(kids.iter())
+            .copied()
+            .map(Object::Reference)
+            .collect();
+        self.out.objects.insert(
+            self.pages_root,
+            Object::Dictionary(dictionary! {
+                "Type"=>"Pages", "Kids"=>Object::Array(full_kids),
+                "Count"=>(order.len()+toc_pages) as i64
+            }),
+        );
         let mut catalog = dictionary! {"Type"=>"Catalog","Pages"=>self.pages_root};
+        if preserve {
+            self.preserve_metadata(&mut catalog, toc_pages, &mut warnings)?;
+        }
         if bookmarks {
-            let mut entries = Vec::new();
-            let mut seen = HashSet::new();
-            for ((s, _), id) in order.iter().zip(&kids) {
-                if seen.insert(*s) {
-                    let title = self.sources[*s]
-                        .path
-                        .file_stem()
-                        .unwrap_or_default()
-                        .to_string_lossy();
-                    entries.push((title.into_owned(), *id));
-                }
+            let mut outline = Vec::new();
+            if let Some(&first) = toc_kids.first() {
+                outline.push(("Table of contents".to_string(), first));
             }
+            outline.extend(entries.into_iter().map(|e| (e.name, e.page)));
+            let entries = outline;
             if !entries.is_empty() {
                 // UTF-16BE outline titles support non-ASCII filenames.
                 let root = self.out.new_object_id();
@@ -327,10 +543,92 @@ impl<'a> Assembler<'a> {
         }
         let root = self.out.add_object(catalog);
         self.out.trailer.set("Root", root);
-        Ok(self.out)
+        Ok((self.out, toc_pages, warnings))
     }
 }
 
+fn utf16(s: &str) -> Vec<u8> {
+    let mut data = vec![0xfe, 0xff];
+    for c in s.encode_utf16() {
+        data.extend(c.to_be_bytes());
+    }
+    data
+}
+fn unique_attachment(used: &mut HashSet<String>, name: &str, index: usize) -> String {
+    // Strip any directory components; never interpret attachments as disk paths.
+    let base = name
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("attachment");
+    let mut n = base.to_owned();
+    let mut counter = 0;
+    while !used.insert(n.to_lowercase()) {
+        counter += 1;
+        n = if counter == 1 {
+            format!("{:03}_{base}", index + 1)
+        } else {
+            format!("{:03}_{counter}_{base}", index + 1)
+        };
+    }
+    n
+}
+fn embedded(
+    doc: &mut Document,
+    filename: &str,
+    mime: &str,
+    data: Vec<u8>,
+    relationship: &str,
+) -> Result<ObjectId> {
+    let size = data.len() as i64;
+    let mut stream = lopdf::Stream::new(
+        dictionary! {"Type"=>"EmbeddedFile","Subtype"=>Object::Name(mime.as_bytes().to_vec()),"Params"=>dictionary!{"Size"=>size}},
+        data,
+    );
+    stream.compress()?;
+    let stream = doc.add_object(stream);
+    Ok(doc.add_object(dictionary!{"Type"=>"Filespec","F"=>Object::string_literal(filename),"UF"=>Object::string_literal(utf16(filename)),
+        "EF"=>dictionary!{"F"=>stream,"UF"=>stream},"AFRelationship"=>Object::Name(relationship.as_bytes().to_vec())}))
+}
+fn collect_file_tree<'a>(
+    doc: &'a Document,
+    tree: &'a Object,
+    depth: usize,
+    seen: &mut HashSet<ObjectId>,
+    out: &mut Vec<(Option<String>, &'a Object)>,
+) {
+    if depth > 64 {
+        return;
+    }
+    if let Ok(id) = tree.as_reference() {
+        if !seen.insert(id) {
+            return;
+        }
+    }
+    let Some(d) = resolve(doc, tree).and_then(|o| o.as_dict().ok()) else {
+        return;
+    };
+    if let Some(names) = d
+        .get(b"Names")
+        .ok()
+        .and_then(|o| resolve(doc, o))
+        .and_then(|o| o.as_array().ok())
+    {
+        for pair in names.chunks_exact(2) {
+            out.push((lopdf::decode_text_string(&pair[0]).ok(), &pair[1]));
+        }
+    }
+    if let Some(kids) = d
+        .get(b"Kids")
+        .ok()
+        .and_then(|o| resolve(doc, o))
+        .and_then(|o| o.as_array().ok())
+    {
+        for kid in kids {
+            collect_file_tree(doc, kid, depth + 1, seen, out);
+        }
+    }
+}
 fn all_pages(sources: &[Source]) -> Vec<Page> {
     sources
         .iter()
@@ -353,9 +651,12 @@ fn save(doc: &mut Document, path: &Path) -> Result<()> {
         parent.display()
     );
     let mut tmp = NamedTempFile::new_in(parent)?;
-    doc.save_to(tmp.as_file_mut())
-        .with_context(|| format!("Writing {}", path.display()))?;
-    tmp.as_file_mut().flush()?;
+    {
+        let mut writer = BufWriter::with_capacity(256 * 1024, tmp.as_file_mut());
+        doc.save_to(&mut writer)
+            .with_context(|| format!("Writing {}", path.display()))?;
+        writer.flush()?;
+    }
     tmp.persist_noclobber(path)
         .map_err(|e| e.error)
         .with_context(|| format!("Saving {}", path.display()))?;
@@ -497,31 +798,96 @@ fn outline_pages(src: &Source, level: usize) -> Result<Vec<usize>> {
     Ok(cuts)
 }
 
-fn document_warnings(src: &Source, rotate: bool) -> Result<Vec<String>> {
+fn filename(p: &Path) -> String {
+    p.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+pub fn natural_cmp(a: &str, b: &str) -> Ordering {
+    let a = a.to_lowercase();
+    let b = b.to_lowercase();
+    let mut a = a.as_bytes();
+    let mut b = b.as_bytes();
+    while !a.is_empty() && !b.is_empty() {
+        if a[0].is_ascii_digit() && b[0].is_ascii_digit() {
+            let al = a.iter().take_while(|c| c.is_ascii_digit()).count();
+            let bl = b.iter().take_while(|c| c.is_ascii_digit()).count();
+            let aa = &a[..al];
+            let bb = &b[..bl];
+            let az = aa.iter().take_while(|&&c| c == b'0').count();
+            let bz = bb.iter().take_while(|&&c| c == b'0').count();
+            let av = &aa[az..];
+            let bv = &bb[bz..];
+            let cmp = av
+                .len()
+                .cmp(&bv.len())
+                .then_with(|| av.cmp(bv))
+                .then_with(|| al.cmp(&bl));
+            if cmp != Ordering::Equal {
+                return cmp;
+            }
+            a = &a[al..];
+            b = &b[bl..];
+        } else {
+            let c = a[0].cmp(&b[0]);
+            if c != Ordering::Equal {
+                return c;
+            }
+            a = &a[1..];
+            b = &b[1..];
+        }
+    }
+    a.len().cmp(&b.len())
+}
+fn document_warnings(src: &Source, rotate: bool, preserve: bool) -> Result<Vec<&'static str>> {
     let c = src.doc.catalog()?;
     let mut warnings = Vec::new();
     if !rotate {
         ensure!(!c.has(b"AcroForm"),"{} contains interactive forms; this build does not safely merge/split forms. Use a form-aware tool.",src.path.display());
         if c.has(b"Outlines") {
-            warnings.push(format!(
-                "{}: original outline is not copied to rebuilt PDFs.",
-                src.path.display()
-            ));
+            warnings.push("original bookmarks are not retained");
         }
-        if c.has(b"StructTreeRoot")
-            || c.has(b"Names")
-            || c.has(b"OCProperties")
-            || c.has(b"Metadata")
-            || src.doc.trailer.has(b"Info")
+        if c.has(b"StructTreeRoot") {
+            warnings.push("accessibility structure tags are not retained");
+        }
+        if c.has(b"OCProperties") {
+            warnings.push("layer settings may not be retained");
+        }
+        if c.has(b"Dests") {
+            warnings.push("original named destinations may not be retained");
+        }
+        if let Some(names) = c
+            .get(b"Names")
+            .ok()
+            .and_then(|o| resolve(&src.doc, o))
+            .and_then(|o| o.as_dict().ok())
         {
-            warnings.push(format!("{}: document-level metadata, tags, named destinations, layers or attachments may not be retained.",src.path.display()));
+            if names.iter().any(|(k, _)| k != b"EmbeddedFiles") {
+                warnings
+                    .push("original named destinations or other name trees may not be retained");
+            }
+            if !preserve && names.has(b"EmbeddedFiles") {
+                warnings.push("document attachments are not retained");
+            }
+        }
+        if !preserve && c.has(b"AF") {
+            warnings.push("associated files are not retained");
+        }
+        if !preserve && (c.has(b"Metadata") || src.doc.trailer.has(b"Info")) {
+            warnings.push("document-level metadata is not retained");
         }
     }
-    if c.has(b"Perms") {
-        warnings.push(format!(
-            "{}: modifying a signed PDF can invalidate signatures.",
-            src.path.display()
-        ));
+    if c.has(b"Perms")
+        || src.doc.objects.values().any(|o| {
+            o.as_dict()
+                .ok()
+                .is_some_and(|d| d.has(b"ByteRange") || d.get_type().ok() == Some(b"Sig"))
+        })
+    {
+        warnings.push(
+            "digital signatures cannot be relied on after modification; keep the signed originals",
+        );
     }
     Ok(warnings)
 }
@@ -563,27 +929,75 @@ pub fn run(job: Job, progress: impl Fn(String) + Sync) -> Result<Report> {
     progress(format!("Reading {} input PDF(s)…", files.len()));
     // Bound the outer parallelism: lopdf already parallelizes parsing, and very
     // large input sets otherwise increase memory pressure.
+    let read_start = Instant::now();
     let mut sources = Vec::with_capacity(files.len());
     for group in files.chunks(4) {
         let loaded: Result<Vec<_>> = group.par_iter().map(|p| load(p)).collect();
         sources.extend(loaded?);
     }
     let mut report = Report::default();
+    report.read_time = read_start.elapsed();
+    let build_start = Instant::now();
+    let mut grouped: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    let preserve = matches!(
+        &operation,
+        Operation::Merge {
+            preserve_metadata: true,
+            ..
+        }
+    );
     for src in &sources {
-        report.warnings.extend(document_warnings(
+        for issue in document_warnings(
             src,
-            matches!(operation, Operation::Rotate { .. }),
-        )?);
-        progress(format!("{}: {} pages", src.path.display(), src.pages.len()));
+            matches!(&operation, Operation::Rotate { .. }),
+            preserve,
+        )? {
+            grouped.entry(issue).or_default().push(filename(&src.path));
+        }
+        progress(format!(
+            "{}: {} pages",
+            filename(&src.path),
+            src.pages.len()
+        ));
+    }
+    for (issue, names) in grouped {
+        let sample = names.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        let rest = if names.len() > 3 {
+            format!(", +{} more", names.len() - 3)
+        } else {
+            String::new()
+        };
+        report
+            .warnings
+            .push(format!("{} PDF(s): {issue} ({sample}{rest}).", names.len()));
     }
     let n = sources[0].pages.len();
     let mut cuts = None;
     let mut single = None;
     match operation {
-        Operation::Merge { file_bookmarks } => {
+        Operation::Merge {
+            file_bookmarks,
+            table_of_contents,
+            preserve_metadata,
+        } => {
             let order = all_pages(&sources);
             report.pages = order.len();
-            single = Some(Assembler::new(&sources).assemble(&order, file_bookmarks)?);
+            let (doc, toc_pages, warnings) = Assembler::new(&sources).assemble_full(
+                &order,
+                file_bookmarks,
+                table_of_contents,
+                preserve_metadata,
+            )?;
+            report.toc_pages = toc_pages;
+            report.pages += toc_pages;
+            report.warnings.extend(warnings);
+            if toc_pages > 0 {
+                progress(format!(
+                    "Created {toc_pages} contents page(s) with {} links.",
+                    sources.len()
+                ));
+            }
+            single = Some(doc);
         }
         Operation::Extract { pages } => {
             let select = page_range(&pages, n)?;
@@ -716,7 +1130,9 @@ pub fn run(job: Job, progress: impl Fn(String) + Sync) -> Result<Report> {
                     (start + 1, data)
                 };
                 let path = part_path(&output, index);
+                let t = Instant::now();
                 save_bytes(&data, &path)?;
+                report.write_time += t.elapsed();
                 report.files.push(path);
                 report.pages += end - start;
                 progress(format!(
@@ -743,7 +1159,9 @@ pub fn run(job: Job, progress: impl Fn(String) + Sync) -> Result<Report> {
         for (i, w) in v.windows(2).enumerate() {
             let path = part_path(&output, i);
             let mut doc = subset(&sources, w[0], w[1])?;
+            let t = Instant::now();
             save(&mut doc, &path)?;
+            report.write_time += t.elapsed();
             report.files.push(path);
             report.pages += w[1] - w[0];
             progress(format!("Part {}: pages {}–{}", i + 1, w[0] + 1, w[1]));
@@ -751,8 +1169,33 @@ pub fn run(job: Job, progress: impl Fn(String) + Sync) -> Result<Report> {
     }
     if let Some(mut doc) = single {
         progress(format!("Writing {} pages…", report.pages));
+        let t = Instant::now();
         save(&mut doc, &output)?;
+        report.write_time += t.elapsed();
         report.files.push(output);
     }
+    report.build_time = build_start.elapsed().saturating_sub(report.write_time);
+    let input_bytes: u64 = files
+        .iter()
+        .filter_map(|p| std::fs::metadata(p).ok())
+        .map(|m| m.len())
+        .sum();
+    let output_bytes: u64 = report
+        .files
+        .iter()
+        .filter_map(|p| std::fs::metadata(p).ok())
+        .map(|m| m.len())
+        .sum();
+    progress(format!(
+        "Timing: read/parse {:.3}s | build {:.3}s | write {:.3}s",
+        report.read_time.as_secs_f64(),
+        report.build_time.as_secs_f64(),
+        report.write_time.as_secs_f64()
+    ));
+    progress(format!(
+        "Size: {:.2} MiB input → {:.2} MiB output",
+        input_bytes as f64 / 1048576.,
+        output_bytes as f64 / 1048576.
+    ));
     Ok(report)
 }

@@ -247,6 +247,19 @@ fn human_size(n: u64) -> String {
 }
 
 fn style(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "paperflow-unicode".into(),
+        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+            "../../assets/DejaVuSans.ttf"
+        ))),
+    );
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .push("paperflow-unicode".into());
+    ctx.set_fonts(fonts);
     let mut s = (*ctx.style()).clone();
     s.visuals = egui::Visuals::light();
     s.visuals.override_text_color = Some(INK);
@@ -479,6 +492,9 @@ struct Paperflow {
     first: String,
     second: String,
     option: bool,
+    toc: bool,
+    preserve_metadata: bool,
+    auto_sort: bool,
     phase: Phase,
     status: String,
     logs: Vec<String>,
@@ -497,6 +513,9 @@ impl Paperflow {
             first: t.first_default.into(),
             second: t.second_default.into(),
             option: t.option_default,
+            toc: true,
+            preserve_metadata: true,
+            auto_sort: true,
             phase: Phase::Ready,
             status: "Ready".into(),
             logs: Vec::new(),
@@ -518,6 +537,9 @@ impl Paperflow {
         self.first = i.first_default.into();
         self.second = i.second_default.into();
         self.option = i.option_default;
+        if t == Tool::Merge && self.auto_sort {
+            self.sort_files();
+        }
         self.output.clear();
         self.suggest_output();
         self.phase = Phase::Ready;
@@ -544,6 +566,10 @@ impl Paperflow {
             self.output = path.to_string_lossy().into_owned();
         }
     }
+    fn sort_files(&mut self) {
+        self.files
+            .sort_by(|a, b| engine::natural_cmp(&a.name(), &b.name()));
+    }
     fn add_paths(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
         if self.busy() {
             return;
@@ -555,6 +581,9 @@ impl Paperflow {
             } else {
                 rejected += 1
             }
+        }
+        if self.tool == Tool::Merge && self.auto_sort {
+            self.sort_files();
         }
         if rejected > 0 {
             self.logs.push(format!(
@@ -632,6 +661,8 @@ impl Paperflow {
         let op = match self.tool {
             Tool::Merge => Operation::Merge {
                 file_bookmarks: self.option,
+                table_of_contents: self.toc,
+                preserve_metadata: self.preserve_metadata,
             },
             Tool::SplitEvery => Operation::SplitEvery {
                 pages: positive(&self.first)?,
@@ -736,9 +767,14 @@ impl Paperflow {
                         self.logs.push(format!("Warning: {w}"));
                     }
                     self.logs.push(format!(
-                        "Done: {} PDF(s), {} pages in {:.3}s",
+                        "Done: {} PDF(s), {} pages{} in {:.3}s",
                         r.files.len(),
                         r.pages,
+                        if r.toc_pages > 0 {
+                            format!(" ({} contents)", r.toc_pages)
+                        } else {
+                            String::new()
+                        },
                         secs
                     ));
                     self.last_folder = r.files.first().and_then(|p| p.parent()).map(Path::to_owned);
@@ -846,7 +882,7 @@ impl Paperflow {
                     ui.add_space(12.0);
                 }
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                    ui.label(RichText::new("v0.2.0").size(12.0).color(NAV_MUTED));
+                    ui.label(RichText::new("v0.3.0").size(12.0).color(NAV_MUTED));
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(9., 10.), Sense::hover());
                         ui.painter().circle_filled(r.center(), 3.5, MINT);
@@ -1109,6 +1145,9 @@ impl Paperflow {
                         self.files.remove(i);
                     } else {
                         self.files.swap(i, (i as i32 + dir) as usize);
+                        if self.tool == Tool::Merge {
+                            self.auto_sort = false;
+                        }
                     }
                 }
                 ui.add_space(2.0);
@@ -1126,7 +1165,11 @@ impl Paperflow {
         let info = self.tool.info();
         card().show(ui,|ui|{
             ui.set_width(width-36.0);ui.set_min_height(292.0);
-            heading(ui,"Settings");ui.add_space(9.0);
+            if self.tool==Tool::Merge {
+                ui.spacing_mut().interact_size.y=24.0;
+                ui.spacing_mut().item_spacing.y=5.0;
+            }
+            heading(ui,"Settings");ui.add_space(7.0);
             ui.add_enabled_ui(!self.busy(),|ui|{
                 if !info.first.is_empty(){
                     ui.label(RichText::new(info.first).strong().size(13.0));
@@ -1142,10 +1185,15 @@ impl Paperflow {
                     ui.add_space(7.0);
                 }
                 if !info.option.is_empty(){ui.checkbox(&mut self.option,info.option);}
+                if self.tool==Tool::Merge{
+                    ui.checkbox(&mut self.toc,"Add table of contents");
+                    ui.checkbox(&mut self.preserve_metadata,"Keep metadata & attachments");
+                    if ui.checkbox(&mut self.auto_sort,"Sort filenames naturally").changed() && self.auto_sort {self.sort_files();}
+                }
             });
             if self.tool==Tool::Merge{
-                caption(ui,"A bookmark marks the first page of each input document.");
-                ui.add_space(12.0);
+                caption(ui,"Clickable contents with filenames and page numbers. Manual moves disable auto-sort.");
+                ui.add_space(4.0);
             }
             if self.tool==Tool::BackPages{caption(ui,"The first PDF contains the front pages. The second PDF contains the corresponding backs.");}
             ui.separator();ui.add_space(5.0);

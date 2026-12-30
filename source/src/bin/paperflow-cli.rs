@@ -1,5 +1,5 @@
 use anyhow::{bail, Context, Result};
-use paperflow::engine::{run, Job, Operation};
+use paperflow::engine::{natural_cmp, run, Job, Operation};
 use std::{env, path::PathBuf, time::Instant};
 fn main() {
     if let Err(e) = real_main() {
@@ -13,7 +13,7 @@ fn real_main() -> Result<()> {
         .next()
         .context("Usage: paperflow-cli <operation> <output> [options] <input.pdf> …; run --help")?;
     if cmd == "--help" {
-        println!("paperflow-cli merge OUT FILES…\nmerge-bookmarks OUT FILES…\nextract OUT PAGES FILE\nrotate OUT DEGREES PAGES FILE\nsplit-every FOLDER N FILE\nsplit-after FOLDER PAGES FILE\nsplit-bookmarks FOLDER LEVEL FILE\nsplit-size FOLDER BYTES FILE\nmix OUT FIRST_STEP SECOND_STEP REVERSE_SECOND FILE1 FILE2\nbackpages OUT REVERSE_BACK FRONT BACK\nPAGES: all, odd, even, 1,3-5,8-; REVERSE: true/false");
+        println!("paperflow-cli merge OUT [--toc] [--sort-natural] [--bookmarks] [--no-metadata] FILES…\nmerge-bookmarks OUT FILES…\nextract OUT PAGES FILE\nrotate OUT DEGREES PAGES FILE\nsplit-every FOLDER N FILE\nsplit-after FOLDER PAGES FILE\nsplit-bookmarks FOLDER LEVEL FILE\nsplit-size FOLDER BYTES FILE\nmix OUT FIRST_STEP SECOND_STEP REVERSE_SECOND FILE1 FILE2\nbackpages OUT REVERSE_BACK FRONT BACK\nPAGES: all, odd, even, 1,3-5,8-; REVERSE: true/false");
         return Ok(());
     }
     let output = PathBuf::from(a.next().context("Missing output path")?);
@@ -22,12 +22,16 @@ fn real_main() -> Result<()> {
             .context("Missing operation argument")
             .map(|s| s.to_string_lossy().into_owned())
     };
-    let op = match cmd.to_str().unwrap_or("") {
+    let mut op = match cmd.to_str().unwrap_or("") {
         "merge" => Operation::Merge {
             file_bookmarks: false,
+            table_of_contents: false,
+            preserve_metadata: true,
         },
         "merge-bookmarks" => Operation::Merge {
             file_bookmarks: true,
+            table_of_contents: false,
+            preserve_metadata: true,
         },
         "extract" => Operation::Extract { pages: next()? },
         "rotate" => Operation::Rotate {
@@ -54,7 +58,52 @@ fn real_main() -> Result<()> {
         },
         _ => bail!("Unknown operation; run --help"),
     };
-    let files = a.map(PathBuf::from).collect();
+    let mut files = Vec::new();
+    let mut sort = false;
+    let mut options = true;
+    for arg in a {
+        if options && arg == "--" {
+            options = false;
+            continue;
+        }
+        if options {
+            if let Operation::Merge {
+                file_bookmarks,
+                table_of_contents,
+                preserve_metadata,
+            } = &mut op
+            {
+                match arg.to_str() {
+                    Some("--toc") => {
+                        *table_of_contents = true;
+                        continue;
+                    }
+                    Some("--sort-natural") => {
+                        sort = true;
+                        continue;
+                    }
+                    Some("--bookmarks") => {
+                        *file_bookmarks = true;
+                        continue;
+                    }
+                    Some("--no-metadata") => {
+                        *preserve_metadata = false;
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        files.push(PathBuf::from(arg));
+    }
+    if sort {
+        files.sort_by(|a, b| {
+            natural_cmp(
+                &a.file_name().unwrap_or_default().to_string_lossy(),
+                &b.file_name().unwrap_or_default().to_string_lossy(),
+            )
+        });
+    }
     let start = Instant::now();
     let report = run(
         Job {
