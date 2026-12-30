@@ -1,0 +1,2 @@
+Authors: Philip Degarmo <aclysma@gmail.com>
+Declared license: MIT OR Apache-2.0

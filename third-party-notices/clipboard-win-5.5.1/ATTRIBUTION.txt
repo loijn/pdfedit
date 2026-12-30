@@ -1,0 +1,2 @@
+Authors: Douman <douman@gmx.se>
+Declared license: BSL-1.0

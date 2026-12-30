@@ -1,0 +1,2 @@
+Authors: Brendan Zabarauskas <bjzaba@yahoo.com.au>, Corey Richardson, Arseny Kapoulkine
+Declared license: Apache-2.0

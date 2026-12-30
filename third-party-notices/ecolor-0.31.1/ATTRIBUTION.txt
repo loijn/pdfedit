@@ -1,0 +1,2 @@
+Authors: Emil Ernerfeldt <emil.ernerfeldt@gmail.com>, Andreas Reich <reichandreas@gmx.de>
+Declared license: MIT OR Apache-2.0

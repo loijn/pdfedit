@@ -1,14 +1,22 @@
-# Paperflow 0.1.0 — native Rust PDF workbench
+# Paperflow 0.2.0 — native Rust PDF workbench
 An independent implementation of the core PDF page-manipulation operations, inspired by the functionality of PDFsam Basic. It does not modify the PDFsam MSI, use the original application's code, copy its interface, or require Java.
 
+## What's new in 0.2.0
+- Redesigned responsive workspace with a teal/navy sidebar, light document cards, and separate operation settings, output and activity sections.
+- File sizes, file order, per-file up/down/remove controls, a clear drag-and-drop target, and a persistent run/status footer.
+- Native Windows file and folder selection, background processing, copyable activity messages and an open-output button.
+- The PDF engine and CLI logic are unchanged from 0.1.0. All nine operations remain available.
+- GUI rendering uses egui and eframe with OpenGL. A suitable Windows graphics driver is required.
+- The included preview is rendered from the real GUI layout using sample data, not a Windows screenshot.
+ 
 ## Run on Windows 10/11 x64
 1. Extract the release ZIP normally.
 2. Open **paperflow.exe**.
-3. Add PDF files (or drag them into the window), use Move up/Move down to arrange their order, and select an operation.
+3. Add PDF files (or drag them into the window), use the up/down arrow controls to arrange their order, and select an operation.
 4. Choose a new output PDF or, for splits, an existing output folder. Use an empty folder for split jobs.
 5. Click Run operation. Open output opens the produced files' folder. Read the activity log for warnings or errors.
 
-The executable is unsigned. There's no installer, account, updater, background service, or Java runtime. The command-line program is optional.
+The executable is unsigned. There's no installer, account, updater, background service, or Java runtime. The new graphical frontend is larger than v0.1.0 because it includes its own UI rendering system. The command-line program is optional.
 
 ## Operations
 - Merge: concatenates the inputs in queue order. Optional new outline entry for each input filename.
@@ -21,11 +29,11 @@ The executable is unsigned. There's no installer, account, updater, background s
 The Rust backend uses lopdf, copies only reachable page objects, preserves compressed streams and inherited page attributes, shares resources within each output, bounds concurrent input loads, and keeps operations off the GUI's main thread. No page imaging or font re-encoding is used for these operations. Outputs use non-overwriting temporary-file writes.
 
 ## Scope and limitations
-- This is a first release, not a complete feature-for-feature replacement for PDFsam Basic. It covers the nine operations listed above, not PDFsam's full preference system or all advanced per-file options.
+- This is an early release, not a complete feature-for-feature replacement for PDFsam Basic. It covers the nine operations listed above, not PDFsam's full preference system or all advanced per-file options.
 - Password-protected PDFs requiring a password and interactive forms in rebuilt PDFs are not supported. Rotation is performed directly on the original document structure and still invalidates digital signatures, as can other edits. Keep originals.
 - Page-rebuilding operations do not preserve all document-level metadata, existing outline trees, named links, attachments, accessibility structures, or optional-content layer settings. Links to omitted pages may be invalid. Use a full-featured PDF tool for documents requiring such preservation.
 - Multi-output operations can leave finished parts in the selected folder if a later part fails; no original files or existing output files are overwritten.
-- The Windows GUI was cross-compiled and its executable was verified to be a Windows x64 GUI binary with Windows system DLL dependencies. Its native Windows runtime and layout were not directly tested here. The same Rust engine was exercised via a native Linux CLI.
+- The Windows GUI was cross-compiled and verified to be a Windows x64 GUI binary. The new layout was software-rendered from actual egui draw data and inspected at 1180×790 and 950×680. The Windows runtime and native dialogs were not directly tested here. The unchanged Rust engine was exercised via a native Linux CLI.
 - No PDFsam timing baseline was available. The included timings are synthetic tests, not a promise of performance on your machine.
 
 ## Build from source
@@ -51,8 +59,11 @@ cargo test --release --locked --test operations
 ```
 
 ## Tests performed
+- GUI headless interaction test: operation navigation, move-down and remove controls, and input-count validation.
 - Rust unit/integration tests: range validation, merge, inherited page properties, outline creation, rotation and overwrite protection.
 - Independent Python test using ReportLab, PyMuPDF and pypdf: all nine operation modes, output page counts and ordering, pixel-equivalent renders, bookmark counts, size cap, and output overwrite refusal.
 - Synthetic 500-page vector merge: 0.045 seconds.
 - Synthetic 60-page image-heavy merge, 23.1 MiB input: 0.363 seconds including CLI launch (all 60 pages rendered identically before/after).
-- The test script is in tests/validate_outputs.py. The test dependencies are only used for validation, not required to run Paperflow.
+- The test script is in tests/validate_outputs.py. Those Python dependencies are only used for validation, not required to run Paperflow.
+- The prior v0.1.0 benchmark figures above describe the unchanged PDF engine, not a new comparison or GUI startup benchmark.
+- Linux headless preview: cargo run --release --bin paperflow -- preview.png merge 1180 790

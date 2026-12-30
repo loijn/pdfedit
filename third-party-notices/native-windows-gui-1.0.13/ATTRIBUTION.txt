@@ -1,2 +1,0 @@
-Authors: gdube <gdube.475@gmail.com>
-Declared license: MIT

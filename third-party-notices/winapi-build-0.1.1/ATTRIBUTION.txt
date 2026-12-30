@@ -1,2 +1,0 @@
-Authors: Peter Atashian <retep998@gmail.com>
-Declared license: MIT

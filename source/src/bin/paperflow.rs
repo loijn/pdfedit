@@ -1,660 +1,1411 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
-#[cfg(not(windows))]
-fn main() {
-    eprintln!("Paperflow GUI is a Windows application. Use paperflow-cli on this platform.")
+
+use anyhow::{anyhow, Context, Result};
+use egui::{
+    pos2, vec2, Align, Align2, Button, Color32, FontId, Frame, Layout, Margin, Rect, RichText,
+    ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2,
+};
+use paperflow::engine::{self, Job, Operation, Report};
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver},
+    thread,
+    time::{Duration, Instant},
+};
+
+// A restrained, high-contrast document workspace. The application has its own
+// design and does not use the PDFsam interface or assets.
+const BG: Color32 = Color32::from_rgb(242, 246, 247);
+const CARD: Color32 = Color32::WHITE;
+const INK: Color32 = Color32::from_rgb(24, 44, 53);
+const MUTED: Color32 = Color32::from_rgb(93, 113, 123);
+const BORDER: Color32 = Color32::from_rgb(219, 229, 232);
+const NAV: Color32 = Color32::from_rgb(22, 43, 53);
+const NAV_MUTED: Color32 = Color32::from_rgb(171, 194, 200);
+const NAV_ACTIVE: Color32 = Color32::from_rgb(38, 66, 75);
+const ACCENT: Color32 = Color32::from_rgb(8, 119, 108);
+const ACCENT_LIGHT: Color32 = Color32::from_rgb(225, 245, 238);
+const MINT: Color32 = Color32::from_rgb(120, 239, 194);
+const DANGER: Color32 = Color32::from_rgb(157, 49, 56);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tool {
+    Merge,
+    SplitEvery,
+    SplitAfter,
+    SplitBookmarks,
+    SplitSize,
+    Extract,
+    Rotate,
+    Mix,
+    BackPages,
 }
-#[cfg(windows)]
-fn main() {
-    if let Err(e) = gui::start() {
-        native_windows_gui::simple_message("Paperflow", &format!("{e:#}"));
+#[derive(Clone, Copy)]
+struct ToolInfo {
+    name: &'static str,
+    heading: &'static str,
+    description: &'static str,
+    run: &'static str,
+    first: &'static str,
+    first_hint: &'static str,
+    first_default: &'static str,
+    second: &'static str,
+    second_default: &'static str,
+    option: &'static str,
+    option_default: bool,
+    needs: &'static str,
+}
+impl Tool {
+    fn info(self) -> ToolInfo {
+        use Tool::*;
+        match self {
+            Merge => ToolInfo {
+                name: "Merge PDFs",
+                heading: "Merge PDFs",
+                description: "Combine documents in the order you arrange them.",
+                run: "Merge PDFs",
+                first: "",
+                first_hint: "",
+                first_default: "",
+                second: "",
+                second_default: "",
+                option: "Create bookmarks for each file",
+                option_default: true,
+                needs: "Add one or more PDFs",
+            },
+            SplitEvery => ToolInfo {
+                name: "Every N pages",
+                heading: "Split by page count",
+                description: "Break one PDF into smaller, equal-sized groups.",
+                run: "Split PDF",
+                first: "Pages per output",
+                first_hint: "For example, 5 pages per file.",
+                first_default: "1",
+                second: "",
+                second_default: "",
+                option: "",
+                option_default: false,
+                needs: "Add exactly one PDF",
+            },
+            SplitAfter => ToolInfo {
+                name: "After pages",
+                heading: "Split after pages",
+                description: "Start a new document after each specified page.",
+                run: "Split PDF",
+                first: "Split after pages",
+                first_hint: "For example, 2, 5, 10",
+                first_default: "2,5",
+                second: "",
+                second_default: "",
+                option: "",
+                option_default: false,
+                needs: "Add exactly one PDF",
+            },
+            SplitBookmarks => ToolInfo {
+                name: "By bookmarks",
+                heading: "Split by bookmarks",
+                description: "Create parts at a selected level of the PDF outline.",
+                run: "Split PDF",
+                first: "Bookmark level",
+                first_hint: "1 is the top level of the outline.",
+                first_default: "1",
+                second: "",
+                second_default: "",
+                option: "",
+                option_default: false,
+                needs: "Add exactly one PDF",
+            },
+            SplitSize => ToolInfo {
+                name: "By file size",
+                heading: "Split by file size",
+                description: "Create parts based on the actual serialized PDF size.",
+                run: "Split PDF",
+                first: "Maximum size (MiB)",
+                first_hint: "An oversized single page is kept intact.",
+                first_default: "10",
+                second: "",
+                second_default: "",
+                option: "",
+                option_default: false,
+                needs: "Add exactly one PDF",
+            },
+            Extract => ToolInfo {
+                name: "Extract pages",
+                heading: "Extract pages",
+                description: "Select or reorder pages into a new PDF.",
+                run: "Extract pages",
+                first: "Page selection",
+                first_hint: "All, odd, even, or ranges like 1,3-5.",
+                first_default: "all",
+                second: "",
+                second_default: "",
+                option: "",
+                option_default: false,
+                needs: "Add exactly one PDF",
+            },
+            Rotate => ToolInfo {
+                name: "Rotate pages",
+                heading: "Rotate pages",
+                description: "Change page orientation without re-rendering the PDF.",
+                run: "Rotate pages",
+                first: "Page selection",
+                first_hint: "All, odd, even, or page ranges.",
+                first_default: "all",
+                second: "Clockwise rotation",
+                second_default: "90",
+                option: "",
+                option_default: false,
+                needs: "Add exactly one PDF",
+            },
+            Mix => ToolInfo {
+                name: "Alternate mix",
+                heading: "Alternate mix",
+                description: "Interleave pages from two PDFs in repeating groups.",
+                run: "Mix PDFs",
+                first: "Pages from first document",
+                first_hint: "Number of pages per turn.",
+                first_default: "1",
+                second: "Pages from second document",
+                second_default: "1",
+                option: "Reverse the second document",
+                option_default: false,
+                needs: "Add exactly two PDFs",
+            },
+            BackPages => ToolInfo {
+                name: "Insert back pages",
+                heading: "Insert back pages",
+                description: "Interleave front and back scans of equal page counts.",
+                run: "Insert back pages",
+                first: "",
+                first_hint: "",
+                first_default: "",
+                second: "",
+                second_default: "",
+                option: "Reverse the back-page document",
+                option_default: true,
+                needs: "Add exactly two PDFs",
+            },
+        }
+    }
+    fn split(self) -> bool {
+        matches!(
+            self,
+            Self::SplitEvery | Self::SplitAfter | Self::SplitBookmarks | Self::SplitSize
+        )
+    }
+    fn count_valid(self, n: usize) -> bool {
+        match self {
+            Self::Merge => n > 0,
+            Self::Mix | Self::BackPages => n == 2,
+            _ => n == 1,
+        }
+    }
+}
+struct FileEntry {
+    path: PathBuf,
+    bytes: u64,
+}
+impl FileEntry {
+    fn from_path(path: PathBuf) -> Option<Self> {
+        let meta = std::fs::metadata(&path).ok()?;
+        if meta.is_file()
+            && path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+        {
+            Some(Self {
+                path,
+                bytes: meta.len(),
+            })
+        } else {
+            None
+        }
+    }
+    fn name(&self) -> String {
+        self.path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    }
+    fn folder(&self) -> String {
+        self.path
+            .parent()
+            .unwrap_or(Path::new(""))
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+fn human_size(n: u64) -> String {
+    if n >= 1_048_576 {
+        format!("{:.1} MB", n as f64 / 1_048_576.0)
+    } else if n >= 1024 {
+        format!("{:.0} KB", n as f64 / 1024.0)
+    } else {
+        format!("{n} B")
     }
 }
 
-#[cfg(windows)]
-mod gui {
-    use anyhow::{anyhow, Context, Result};
-    use native_windows_gui as nwg;
-    use paperflow::engine::{self, Job, Operation, Report};
-    use std::{
-        cell::{Cell, RefCell},
-        path::{Path, PathBuf},
-        rc::Rc,
-        sync::mpsc::{self, Receiver, Sender},
-        thread,
-        time::Instant,
+fn style(ctx: &egui::Context) {
+    let mut s = (*ctx.style()).clone();
+    s.visuals = egui::Visuals::light();
+    s.visuals.override_text_color = Some(INK);
+    s.visuals.panel_fill = BG;
+    s.visuals.window_fill = CARD;
+    s.visuals.extreme_bg_color = Color32::from_rgb(248, 250, 251);
+    s.visuals.faint_bg_color = BG;
+    s.visuals.selection.bg_fill = ACCENT_LIGHT;
+    s.visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
+    s.visuals.widgets.inactive.bg_fill = Color32::from_rgb(248, 250, 251);
+    s.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(248, 250, 251);
+    s.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    s.visuals.widgets.hovered.bg_fill = ACCENT_LIGHT;
+    s.visuals.widgets.hovered.weak_bg_fill = ACCENT_LIGHT;
+    s.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(137, 195, 185));
+    s.visuals.widgets.active.bg_fill = ACCENT_LIGHT;
+    s.visuals.widgets.active.weak_bg_fill = ACCENT_LIGHT;
+    s.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+    s.visuals.widgets.open.bg_fill = CARD;
+    s.visuals.widgets.open.weak_bg_fill = CARD;
+    s.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, MUTED);
+    for w in [
+        &mut s.visuals.widgets.inactive,
+        &mut s.visuals.widgets.hovered,
+        &mut s.visuals.widgets.active,
+        &mut s.visuals.widgets.open,
+    ] {
+        w.corner_radius = egui::CornerRadius::same(7);
+        w.fg_stroke = Stroke::new(1.0_f32, INK);
+    }
+    s.spacing.item_spacing = vec2(9.0, 9.0);
+    s.spacing.interact_size = vec2(38.0, 34.0);
+    s.spacing.button_padding = vec2(11.0, 6.0);
+    s.text_styles
+        .insert(egui::TextStyle::Body, FontId::proportional(14.0));
+    s.text_styles
+        .insert(egui::TextStyle::Button, FontId::proportional(14.0));
+    s.text_styles
+        .insert(egui::TextStyle::Small, FontId::proportional(12.0));
+    ctx.set_style(s);
+}
+fn card() -> Frame {
+    Frame::new()
+        .fill(CARD)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .corner_radius(12)
+        .inner_margin(Margin::same(18))
+}
+fn caption(ui: &mut Ui, s: impl Into<String>) {
+    ui.label(RichText::new(s.into()).color(MUTED).size(13.0));
+}
+fn heading(ui: &mut Ui, s: &str) {
+    ui.label(RichText::new(s).strong().size(17.0).color(INK));
+}
+fn primary(ui: &mut Ui, text: &str, size: Vec2, enabled: bool) -> bool {
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.visuals_mut().widgets.inactive.bg_fill = ACCENT;
+        ui.visuals_mut().widgets.inactive.weak_bg_fill = ACCENT;
+        ui.visuals_mut().widgets.hovered.bg_fill = Color32::from_rgb(6, 99, 91);
+        ui.visuals_mut().widgets.hovered.weak_bg_fill = Color32::from_rgb(6, 99, 91);
+        ui.add_sized(
+            size,
+            Button::new(RichText::new(text).strong().color(Color32::WHITE))
+                .fill(ACCENT)
+                .stroke(Stroke::NONE)
+                .corner_radius(8),
+        )
+        .clicked()
+    })
+    .inner
+}
+fn secondary(ui: &mut Ui, text: &str, size: Vec2, enabled: bool) -> bool {
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.add_sized(
+            size,
+            Button::new(RichText::new(text).color(INK))
+                .fill(CARD)
+                .stroke(Stroke::new(1.0_f32, BORDER))
+                .corner_radius(8),
+        )
+        .clicked()
+    })
+    .inner
+}
+fn small_icon_button(ui: &mut Ui, direction: i32, enabled: bool, tooltip: &str) -> bool {
+    let r = ui
+        .add_enabled(enabled, Button::new("").min_size(vec2(27., 28.)).fill(CARD))
+        .on_hover_text(tooltip);
+    let c = r.rect.center();
+    let color = if enabled {
+        INK
+    } else {
+        Color32::from_rgb(168, 184, 188)
     };
-    const OPS: [&str; 9] = [
-        "Merge PDFs",
-        "Split every N pages",
-        "Split after selected pages",
-        "Split by bookmarks",
-        "Split by maximum size",
-        "Extract pages",
-        "Rotate pages",
-        "Alternate mix",
-        "Insert back pages",
-    ];
-
-    enum Message {
-        Log(String),
-        Done(Result<Report>, f64),
+    let stroke = Stroke::new(1.5_f32, color);
+    if direction == 0 {
+        ui.painter()
+            .line_segment([c + vec2(-4., -4.), c + vec2(4., 4.)], stroke);
+        ui.painter()
+            .line_segment([c + vec2(-4., 4.), c + vec2(4., -4.)], stroke);
+    } else {
+        let d = direction as f32;
+        ui.painter()
+            .line_segment([c + vec2(0., -5. * d), c + vec2(0., 5. * d)], stroke);
+        ui.painter()
+            .line_segment([c + vec2(-4., 1. * d), c + vec2(0., 5. * d)], stroke);
+        ui.painter()
+            .line_segment([c + vec2(0., 5. * d), c + vec2(4., 1. * d)], stroke);
     }
-    #[derive(Default)]
-    struct UI {
-        window: nwg::Window,
-        title_font: nwg::Font,
-        section_font: nwg::Font,
-        title: nwg::Label,
-        subtitle: nwg::Label,
-        queue_label: nwg::Label,
-        list: nwg::ListBox<String>,
-        add: nwg::Button,
-        remove: nwg::Button,
-        up: nwg::Button,
-        down: nwg::Button,
-        clear: nwg::Button,
-        ops_label: nwg::Label,
-        ops: nwg::ComboBox<String>,
-        hint: nwg::Label,
-        first_label: nwg::Label,
-        first: nwg::TextInput,
-        second_label: nwg::Label,
-        second: nwg::TextInput,
-        opt: nwg::CheckBox,
-        path_label: nwg::Label,
-        dest: nwg::TextInput,
-        browse: nwg::Button,
-        run: nwg::Button,
-        open: nwg::Button,
-        status: nwg::Label,
-        progress: nwg::ProgressBar,
-        log_title: nwg::Label,
-        log: nwg::TextBox,
-        notice: nwg::Notice,
-        files: RefCell<Vec<PathBuf>>,
-        busy: Cell<bool>,
-        rx: RefCell<Option<Receiver<Message>>>,
-        last: RefCell<Option<PathBuf>>,
+    r.clicked()
+}
+fn label_trunc(ui: &mut Ui, s: impl Into<String>, color: Color32, size: f32) {
+    let s = s.into();
+    ui.add(egui::Label::new(RichText::new(&s).color(color).size(size)).truncate())
+        .on_hover_text(s);
+}
+fn document_icon(p: &egui::Painter, r: Rect, bg: Color32, fg: Color32) {
+    p.rect_filled(r, 8, bg);
+    let c = r.center();
+    let a = pos2(c.x - 6.5, c.y - 10.0);
+    let b = pos2(c.x + 2.5, c.y - 10.0);
+    let d = pos2(c.x + 8.0, c.y - 4.0);
+    let e = pos2(c.x + 8.0, c.y + 10.0);
+    let f = pos2(c.x - 6.5, c.y + 10.0);
+    p.add(egui::Shape::closed_line(
+        vec![a, b, d, e, f],
+        Stroke::new(1.5_f32, fg),
+    ));
+    p.line_segment([b, pos2(b.x, d.y)], Stroke::new(1.3_f32, fg));
+    p.line_segment([pos2(b.x, d.y), d], Stroke::new(1.3_f32, fg));
+    for y in [c.y + 1.0, c.y + 5.0] {
+        p.line_segment(
+            [pos2(c.x - 3.0, y), pos2(c.x + 4.0, y)],
+            Stroke::new(1.3_f32, fg),
+        );
     }
-    macro_rules! label {
-        ($ui:ident,$field:ident,$text:expr,$x:expr,$y:expr,$w:expr,$h:expr) => {
-            nwg::Label::builder()
-                .text($text)
-                .position(($x, $y))
-                .size(($w, $h))
-                .parent(&$ui.window)
-                .build(&mut $ui.$field)?;
-        };
-    }
-    macro_rules! button {
-        ($ui:ident,$field:ident,$text:expr,$x:expr,$y:expr,$w:expr,$h:expr) => {
-            nwg::Button::builder()
-                .text($text)
-                .position(($x, $y))
-                .size(($w, $h))
-                .parent(&$ui.window)
-                .build(&mut $ui.$field)?;
-        };
-    }
-    macro_rules! input {
-        ($ui:ident,$field:ident,$text:expr,$x:expr,$y:expr,$w:expr,$h:expr) => {
-            nwg::TextInput::builder()
-                .text($text)
-                .position(($x, $y))
-                .size(($w, $h))
-                .parent(&$ui.window)
-                .build(&mut $ui.$field)?;
-        };
-    }
-    impl UI {
-        fn build() -> Result<Self> {
-            let mut u = UI::default();
-            nwg::Window::builder()
-                .title("Paperflow — Native PDF workbench")
-                .size((940, 652))
-                .center(true)
-                .flags(
-                    nwg::WindowFlags::WINDOW
-                        | nwg::WindowFlags::VISIBLE
-                        | nwg::WindowFlags::MINIMIZE_BOX,
-                )
-                .accept_files(true)
-                .build(&mut u.window)?;
-            nwg::Font::builder()
-                .family("Segoe UI")
-                .size(25)
-                .weight(700)
-                .build(&mut u.title_font)?;
-            nwg::Font::builder()
-                .family("Segoe UI")
-                .size(12)
-                .weight(600)
-                .build(&mut u.section_font)?;
-            nwg::Label::builder()
-                .text("Paperflow")
-                .font(Some(&u.title_font))
-                .position((24, 16))
-                .size((500, 42))
-                .parent(&u.window)
-                .build(&mut u.title)?;
-            label!(
-                u,
-                subtitle,
-                "PDF page operations  •  Local processing  •  Native Rust",
-                24,
-                60,
-                890,
-                24
-            );
-            nwg::Label::builder()
-                .text("Input documents")
-                .font(Some(&u.section_font))
-                .position((24, 98))
-                .size((545, 24))
-                .parent(&u.window)
-                .build(&mut u.queue_label)?;
-            nwg::ListBox::builder()
-                .position((24, 132))
-                .size((548, 245))
-                .parent(&u.window)
-                .build(&mut u.list)?;
-            button!(u, add, "+ Add PDFs", 24, 384, 105, 32);
-            button!(u, remove, "Remove", 137, 384, 85, 32);
-            button!(u, up, "Move up", 230, 384, 85, 32);
-            button!(u, down, "Move down", 323, 384, 94, 32);
-            button!(u, clear, "Clear", 425, 384, 85, 32);
-            nwg::Label::builder()
-                .text("Operation")
-                .font(Some(&u.section_font))
-                .position((600, 98))
-                .size((310, 24))
-                .parent(&u.window)
-                .build(&mut u.ops_label)?;
-            nwg::ComboBox::builder()
-                .collection(OPS.iter().map(|s| s.to_string()).collect())
-                .selected_index(Some(0))
-                .position((600, 132))
-                .size((314, 160))
-                .parent(&u.window)
-                .build(&mut u.ops)?;
-            label!(u, hint, "", 600, 165, 314, 58);
-            label!(u, first_label, "", 600, 229, 314, 22);
-            input!(u, first, "", 600, 251, 314, 28);
-            label!(u, second_label, "", 600, 287, 314, 22);
-            input!(u, second, "", 600, 309, 314, 28);
-            nwg::CheckBox::builder()
-                .text("")
-                .position((600, 349))
-                .size((314, 28))
-                .parent(&u.window)
-                .build(&mut u.opt)?;
-            label!(u, path_label, "Output PDF", 24, 435, 890, 22);
-            input!(u, dest, "", 24, 460, 778, 30);
-            button!(u, browse, "Browse…", 812, 460, 102, 30);
-            label!(u, log_title, "Activity", 24, 503, 180, 20);
-            nwg::TextBox::builder().text("Add or drop PDF files to get started.\r\nYour originals will not be overwritten.").readonly(true).limit(262144)
-            .position((24,527)).size((890,64)).parent(&u.window).build(&mut u.log)?;
-            label!(u, status, "Ready", 24, 606, 520, 28);
-            nwg::ProgressBar::builder()
-                .position((24, 637))
-                .size((516, 7))
-                .parent(&u.window)
-                .flags(nwg::ProgressBarFlags::VISIBLE | nwg::ProgressBarFlags::MARQUEE)
-                .marquee(false)
-                .build(&mut u.progress)?;
-            button!(u, open, "Open output", 583, 605, 144, 36);
-            button!(u, run, "Run operation", 744, 605, 170, 36);
-            nwg::Notice::builder()
-                .parent(&u.window)
-                .build(&mut u.notice)?;
-            u.open.set_enabled(false);
-            u.update_mode();
-            u.refresh_queue(None);
-            Ok(u)
+}
+fn glyph(p: &egui::Painter, c: egui::Pos2, t: Tool, color: Color32) {
+    let s = Stroke::new(1.45_f32, color);
+    let line = |x1: f32, y1: f32, x2: f32, y2: f32| {
+        p.line_segment([c + vec2(x1, y1), c + vec2(x2, y2)], s);
+    };
+    let box_at = |x: f32, y: f32, w: f32, h: f32| {
+        p.rect_stroke(
+            Rect::from_min_size(c + vec2(x, y), vec2(w, h)),
+            2,
+            s,
+            StrokeKind::Inside,
+        );
+    };
+    match t {
+        Tool::Merge => {
+            box_at(-8., -7., 10., 12.);
+            box_at(-2., -2., 10., 12.);
         }
-        fn mode(&self) -> usize {
-            self.ops.selection().unwrap_or(0)
+        Tool::SplitEvery => {
+            box_at(-8., -8., 16., 16.);
+            line(-8., 0., 8., 0.);
         }
-        fn split(&self) -> bool {
-            (1..=4).contains(&self.mode())
+        Tool::SplitAfter => {
+            box_at(-8., -8., 16., 16.);
+            line(-4., -3., 4., -3.);
+            line(-4., 2., 4., 2.);
         }
-        fn update_mode(&self) {
-            let (hint, first, default1, second, default2, opt, checked) = match self.mode() {
-                0 => (
-                    "Combine files in the displayed order.",
-                    "",
-                    "",
-                    "",
-                    "",
-                    "Bookmark each input file",
-                    true,
-                ),
-                1 => (
-                    "Create a numbered PDF for each group.",
-                    "Pages per output",
-                    "1",
-                    "",
-                    "",
-                    "",
-                    false,
-                ),
-                2 => (
-                    "Start a new PDF after each listed page.",
-                    "Split after pages",
-                    "2,5",
-                    "",
-                    "",
-                    "",
-                    false,
-                ),
-                3 => (
-                    "Split at local destinations of bookmarks.",
-                    "Bookmark level",
-                    "1",
-                    "",
-                    "",
-                    "",
-                    false,
-                ),
-                4 => (
-                    "Check actual PDF byte size; an oversized single page stays intact.",
-                    "Maximum size (MiB)",
-                    "10",
-                    "",
-                    "",
-                    "",
-                    false,
-                ),
-                5 => (
-                    "Select or reorder pages from one PDF.",
-                    "Pages (all, odd, even, 1,3-5)",
-                    "all",
-                    "",
-                    "",
-                    "",
-                    false,
-                ),
-                6 => (
-                    "Rotate selected pages without re-rendering.",
-                    "Pages",
-                    "all",
-                    "Clockwise degrees (90 / 180 / 270)",
-                    "90",
-                    "",
-                    false,
-                ),
-                7 => (
-                    "Alternate groups from two PDFs; extra pages are kept.",
-                    "Pages from first PDF at a time",
-                    "1",
-                    "Pages from second PDF at a time",
-                    "1",
-                    "Reverse second PDF order",
-                    false,
-                ),
-                _ => (
-                    "Interleave fronts and backs. Two PDFs must have equal page counts.",
-                    "",
-                    "",
-                    "",
-                    "",
-                    "Reverse backs order",
-                    true,
-                ),
-            };
-            self.hint.set_text(hint);
-            self.first_label.set_text(first);
-            self.first.set_text(default1);
-            self.second_label.set_text(second);
-            self.second.set_text(default2);
-            self.first_label.set_visible(!first.is_empty());
-            self.first.set_visible(!first.is_empty());
-            self.second_label.set_visible(!second.is_empty());
-            self.second.set_visible(!second.is_empty());
-            self.opt.set_visible(!opt.is_empty());
-            self.opt.set_text(opt);
-            self.opt.set_check_state(if checked {
-                nwg::CheckBoxState::Checked
+        Tool::SplitBookmarks => {
+            p.add(egui::Shape::closed_line(
+                vec![
+                    c + vec2(-6., -8.),
+                    c + vec2(6., -8.),
+                    c + vec2(6., 8.),
+                    c + vec2(0., 4.),
+                    c + vec2(-6., 8.),
+                ],
+                s,
+            ));
+        }
+        Tool::SplitSize => {
+            box_at(-8., -8., 16., 16.);
+            line(-4., 4., -4., 0.);
+            line(0., 4., 0., -4.);
+            line(4., 4., 4., -1.);
+        }
+        Tool::Extract => {
+            box_at(-7., -8., 11., 16.);
+            line(-1., 0., 8., 0.);
+            line(5., -3., 8., 0.);
+            line(8., 0., 5., 3.);
+        }
+        Tool::Rotate => {
+            let pts = (0..=25)
+                .map(|i| {
+                    let a = 0.4 + (i as f32 / 25.0) * 5.1;
+                    c + vec2(a.cos() * 7.5, a.sin() * 7.5)
+                })
+                .collect();
+            p.add(egui::Shape::line(pts, s));
+            line(4., -6., 8., -6.);
+            line(8., -6., 8., -2.);
+        }
+        Tool::Mix => {
+            line(-8., -6., -4., -6.);
+            line(-4., -6., 4., 6.);
+            line(4., 6., 8., 6.);
+            line(-8., 6., -4., 6.);
+            line(-4., 6., 4., -6.);
+            line(4., -6., 8., -6.);
+        }
+        Tool::BackPages => {
+            box_at(-8., -8., 10., 13.);
+            box_at(-2., -2., 10., 13.);
+            line(0., 2., 5., 2.);
+        }
+    }
+}
+enum Worker {
+    Log(String),
+    Done(Result<Report>, f64),
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Ready,
+    Running,
+    Finished,
+    Error,
+}
+struct Paperflow {
+    tool: Tool,
+    files: Vec<FileEntry>,
+    output: String,
+    first: String,
+    second: String,
+    option: bool,
+    phase: Phase,
+    status: String,
+    logs: Vec<String>,
+    rx: Option<Receiver<Worker>>,
+    last_folder: Option<PathBuf>,
+    last_files: Vec<PathBuf>,
+    activity_open: bool,
+}
+impl Paperflow {
+    fn new() -> Self {
+        let t = Tool::Merge.info();
+        Self {
+            tool: Tool::Merge,
+            files: Vec::new(),
+            output: String::new(),
+            first: t.first_default.into(),
+            second: t.second_default.into(),
+            option: t.option_default,
+            phase: Phase::Ready,
+            status: "Ready".into(),
+            logs: Vec::new(),
+            rx: None,
+            last_folder: None,
+            last_files: Vec::new(),
+            activity_open: true,
+        }
+    }
+    fn busy(&self) -> bool {
+        self.phase == Phase::Running
+    }
+    fn select_tool(&mut self, t: Tool) {
+        if self.tool == t || self.busy() {
+            return;
+        }
+        let i = t.info();
+        self.tool = t;
+        self.first = i.first_default.into();
+        self.second = i.second_default.into();
+        self.option = i.option_default;
+        self.output.clear();
+        self.suggest_output();
+        self.phase = Phase::Ready;
+        self.status = "Ready".into();
+    }
+    fn suggest_output(&mut self) {
+        if !self.output.trim().is_empty() {
+            return;
+        }
+        if let Some(f) = self.files.first() {
+            let parent = f.path.parent().unwrap_or(Path::new("."));
+            let path = if self.tool.split() {
+                parent.to_owned()
             } else {
-                nwg::CheckBoxState::Unchecked
-            });
-            self.path_label.set_text(if self.split() {
-                "Output folder (numbered parts)"
-            } else {
-                "Output PDF (new file)"
-            });
-            self.dest.set_text("");
-            self.suggest_output();
-        }
-        fn suggest_output(&self) {
-            if !self.dest.text().trim().is_empty() {
-                return;
-            }
-            if let Some(path) = self.files.borrow().first() {
-                let parent = path.parent().unwrap_or(Path::new("."));
-                let p = if self.split() {
-                    parent.to_owned()
-                } else {
-                    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-                    let mut p = parent.join(format!("{stem}_paperflow.pdf"));
-                    let mut i = 2;
-                    while p.exists() {
-                        p = parent.join(format!("{stem}_paperflow_{i}.pdf"));
-                        i += 1;
-                    }
-                    p
-                };
-                self.dest.set_text(&p.to_string_lossy());
-            }
-        }
-        fn refresh_queue(&self, selection: Option<usize>) {
-            let files = self.files.borrow();
-            self.list.set_collection(
-                files
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| {
-                        format!(
-                            "{:02}   {}    |    {}",
-                            i + 1,
-                            p.file_name().unwrap_or_default().to_string_lossy(),
-                            p.parent().unwrap_or(Path::new("")).display()
-                        )
-                    })
-                    .collect(),
-            );
-            self.list
-                .set_selection(selection.filter(|&i| i < files.len()));
-            self.queue_label
-                .set_text(&format!("Input documents  ({})", files.len()));
-            self.run.set_enabled(!self.busy.get() && !files.is_empty());
-        }
-        fn add_paths(&self, paths: impl IntoIterator<Item = PathBuf>) {
-            if self.busy.get() {
-                return;
-            }
-            let mut files = self.files.borrow_mut();
-            for path in paths {
-                if path.is_file()
-                    && path
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
-                {
-                    files.push(path);
+                let stem = f.path.file_stem().unwrap_or_default().to_string_lossy();
+                let mut p = parent.join(format!("{stem}_paperflow.pdf"));
+                let mut i = 2;
+                while p.exists() {
+                    p = parent.join(format!("{stem}_paperflow_{i}.pdf"));
+                    i += 1;
                 }
-            }
-            drop(files);
-            self.refresh_queue(None);
-            self.suggest_output();
+                p
+            };
+            self.output = path.to_string_lossy().into_owned();
         }
-        fn pick_files(&self) -> Result<()> {
-            let mut dlg = nwg::FileDialog::default();
-            nwg::FileDialog::builder()
-                .title("Add PDF documents")
-                .action(nwg::FileDialogAction::Open)
-                .multiselect(true)
-                .filters("PDF documents(*.pdf)")
-                .build(&mut dlg)?;
-            if dlg.run(Some(&self.window)) {
-                self.add_paths(dlg.get_selected_items()?.into_iter().map(PathBuf::from));
-            }
-            Ok(())
+    }
+    fn add_paths(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        if self.busy() {
+            return;
         }
-        fn pick_output(&self) -> Result<()> {
-            let mut dlg = nwg::FileDialog::default();
-            let mut builder =
-                nwg::FileDialog::builder()
-                    .title("Choose output")
-                    .action(if self.split() {
-                        nwg::FileDialogAction::OpenDirectory
-                    } else {
-                        nwg::FileDialogAction::Save
-                    });
-            if !self.split() {
-                builder = builder.filters("PDF document(*.pdf)");
+        let mut rejected = 0;
+        for p in paths {
+            if let Some(f) = FileEntry::from_path(p) {
+                self.files.push(f)
+            } else {
+                rejected += 1
             }
-            builder.build(&mut dlg)?;
-            if dlg.run(Some(&self.window)) {
-                let mut p = PathBuf::from(dlg.get_selected_item()?);
-                if !self.split() && p.extension().is_none() {
+        }
+        if rejected > 0 {
+            self.logs.push(format!(
+                "Skipped {rejected} non-PDF or unavailable file(s)."
+            ));
+        }
+        self.suggest_output();
+    }
+    #[cfg(windows)]
+    fn add_dialog(&mut self) {
+        if let Some(paths) = rfd::FileDialog::new()
+            .set_title("Add PDFs")
+            .add_filter("PDF documents", &["pdf"])
+            .pick_files()
+        {
+            self.add_paths(paths)
+        }
+    }
+    #[cfg(not(windows))]
+    fn add_dialog(&mut self) {
+        self.logs.push(
+            "Drop PDF files into the window; the Windows build includes native file dialogs."
+                .into(),
+        );
+    }
+    #[cfg(windows)]
+    fn output_dialog(&mut self) {
+        let dlg = rfd::FileDialog::new().set_title(if self.tool.split() {
+            "Choose output folder"
+        } else {
+            "Save output PDF"
+        });
+        let path = if self.tool.split() {
+            dlg.pick_folder()
+        } else {
+            let mut dlg = dlg.add_filter("PDF documents", &["pdf"]);
+            let p = Path::new(&self.output);
+            if let Some(n) = p.file_name().and_then(|s| s.to_str()) {
+                dlg = dlg.set_file_name(n);
+            }
+            if let Some(parent) = p.parent().filter(|p| p.is_dir()) {
+                dlg = dlg.set_directory(parent);
+            }
+            dlg.save_file().map(|mut p| {
+                if p.extension().is_none() {
                     p.set_extension("pdf");
                 }
-                self.dest.set_text(&p.to_string_lossy());
-            }
-            Ok(())
-        }
-        fn reorder(&self, delta: i32) {
-            if let Some(i) = self.list.selection() {
-                let mut f = self.files.borrow_mut();
-                let n = i as i32 + delta;
-                if n >= 0 && (n as usize) < f.len() {
-                    f.swap(i, n as usize);
-                    drop(f);
-                    self.refresh_queue(Some(n as usize));
-                }
-            }
-        }
-        fn job(&self) -> Result<Job> {
-            let val = self.first.text();
-            let second = self.second.text();
-            let checked = self.opt.check_state() == nwg::CheckBoxState::Checked;
-            let n = || val.trim().parse().context("Enter a positive whole number");
-            let op = match self.mode() {
-                0 => Operation::Merge {
-                    file_bookmarks: checked,
-                },
-                1 => Operation::SplitEvery { pages: n()? },
-                2 => Operation::SplitAfter { pages: val },
-                3 => Operation::SplitBookmarks { level: n()? },
-                4 => {
-                    let mb = val.trim().parse::<f64>().context("Enter a size in MiB")?;
-                    if !mb.is_finite() || mb <= 0.0 || mb > 1000000.0 {
-                        return Err(anyhow!("Size must be positive and finite"));
-                    }
-                    Operation::SplitSize {
-                        bytes: (mb * 1048576.0) as u64,
-                    }
-                }
-                5 => Operation::Extract { pages: val },
-                6 => Operation::Rotate {
-                    pages: val,
-                    degrees: second.trim().parse().context("Enter rotation in degrees")?,
-                },
-                7 => Operation::Mix {
-                    first_step: n()?,
-                    second_step: second
-                        .trim()
-                        .parse()
-                        .context("Enter a positive second step")?,
-                    reverse_second: checked,
-                },
-                _ => Operation::BackPages {
-                    reverse_back: checked,
-                },
-            };
-            let path = self.dest.text();
-            if path.trim().is_empty() {
-                return Err(anyhow!("Choose an output path"));
-            }
-            let mut output = PathBuf::from(path.trim().trim_matches('"'));
-            if !self.split() && output.extension().is_none() {
-                output.set_extension("pdf");
-            }
-            Ok(Job {
-                files: self.files.borrow().clone(),
-                output,
-                operation: op,
+                p
             })
-        }
-        fn busy(&self, busy: bool) {
-            self.busy.set(busy);
-            for b in [
-                &self.add,
-                &self.remove,
-                &self.up,
-                &self.down,
-                &self.clear,
-                &self.browse,
-            ] {
-                b.set_enabled(!busy)
-            }
-            self.ops.set_enabled(!busy);
-            self.first.set_enabled(!busy);
-            self.second.set_enabled(!busy);
-            self.opt.set_enabled(!busy);
-            self.dest.set_enabled(!busy);
-            self.list.set_enabled(!busy);
-            self.run
-                .set_enabled(!busy && !self.files.borrow().is_empty());
-            self.open.set_enabled(!busy && self.last.borrow().is_some());
-            self.progress.set_marquee(busy, 30);
-        }
-        fn run(&self) -> Result<()> {
-            let job = self.job()?;
-            self.busy(true);
-            self.last.replace(None);
-            self.log.set_text("Starting native PDF job…");
-            self.status.set_text("Processing…");
-            let (tx, rx) = mpsc::channel();
-            self.rx.replace(Some(rx));
-            let sender = self.notice.sender();
-            thread::spawn(move || {
-                let start = Instant::now();
-                let emit = |tx: &Sender<Message>, m| {
-                    let _ = tx.send(m);
-                    sender.notice();
-                };
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    engine::run(job, |s| emit(&tx, Message::Log(s)))
-                }))
-                .unwrap_or_else(|_| {
-                    Err(anyhow!(
-                        "PDF engine stopped unexpectedly. Check the input PDF."
-                    ))
-                });
-                emit(&tx, Message::Done(result, start.elapsed().as_secs_f64()));
-            });
-            Ok(())
-        }
-        fn receive(&self) {
-            let messages: Vec<_> = self
-                .rx
-                .borrow()
-                .as_ref()
-                .map(|rx| rx.try_iter().collect())
-                .unwrap_or_default();
-            for msg in messages {
-                match msg {
-                    Message::Log(s) => self.log.appendln(&s),
-                    Message::Done(Ok(r), secs) => {
-                        for w in &r.warnings {
-                            self.log.appendln(&format!("Warning: {w}"))
-                        }
-                        self.log.appendln(&format!(
-                            "Done: {} PDFs / {} pages in {:.2}s",
-                            r.files.len(),
-                            r.pages,
-                            secs
-                        ));
-                        for p in &r.files {
-                            self.log.appendln(&p.to_string_lossy());
-                        }
-                        self.last
-                            .replace(r.files.first().and_then(|p| p.parent()).map(Path::to_owned));
-                        self.status.set_text(&format!(
-                            "Finished · {} PDF(s) · {:.2}s",
-                            r.files.len(),
-                            secs
-                        ));
-                        self.rx.replace(None);
-                        self.busy(false);
-                    }
-                    Message::Done(Err(e), _) => {
-                        self.log.appendln(&format!("Error: {e:#}"));
-                        self.status.set_text("Job failed — see activity log");
-                        self.rx.replace(None);
-                        self.busy(false);
-                    }
-                }
-            }
-        }
-        fn open(&self) -> Result<()> {
-            if let Some(p) = self.last.borrow().as_ref() {
-                std::process::Command::new("explorer.exe").arg(p).spawn()?;
-            }
-            Ok(())
+        };
+        if let Some(p) = path {
+            self.output = p.to_string_lossy().into_owned();
         }
     }
-    pub fn start() -> Result<()> {
-        nwg::init()?;
-        nwg::Font::set_global_family("Segoe UI")?;
-        let u = Rc::new(UI::build()?);
-        let events = u.clone();
-        let handler = nwg::full_bind_event_handler(&u.window.handle, move |evt, data, h| {
-            use nwg::Event as E;
-            let u = &*events;
-            let result: Result<()> = match evt {
-                E::OnWindowClose if h == u.window.handle => {
-                    if u.busy.get() {
-                        if let nwg::EventData::OnWindowClose(d) = data {
-                            d.close(false);
+    #[cfg(not(windows))]
+    fn output_dialog(&mut self) {
+        self.logs.push(
+            "Enter an output path directly; the Windows build includes native file dialogs.".into(),
+        );
+    }
+    fn job(&self) -> Result<Job> {
+        anyhow::ensure!(
+            self.tool.count_valid(self.files.len()),
+            "{}",
+            self.tool.info().needs
+        );
+        let positive = |s: &str| -> Result<usize> {
+            let n = s
+                .trim()
+                .parse::<usize>()
+                .context("Enter a positive whole number")?;
+            anyhow::ensure!(n > 0, "Enter a positive whole number");
+            Ok(n)
+        };
+        let op = match self.tool {
+            Tool::Merge => Operation::Merge {
+                file_bookmarks: self.option,
+            },
+            Tool::SplitEvery => Operation::SplitEvery {
+                pages: positive(&self.first)?,
+            },
+            Tool::SplitAfter => Operation::SplitAfter {
+                pages: self.first.clone(),
+            },
+            Tool::SplitBookmarks => Operation::SplitBookmarks {
+                level: positive(&self.first)?,
+            },
+            Tool::SplitSize => {
+                let mb = self
+                    .first
+                    .trim()
+                    .parse::<f64>()
+                    .context("Enter a size in MiB")?;
+                anyhow::ensure!(
+                    mb.is_finite() && mb > 0.0 && mb <= 1_000_000.0,
+                    "Enter a positive finite size"
+                );
+                Operation::SplitSize {
+                    bytes: (mb * 1048576.0) as u64,
+                }
+            }
+            Tool::Extract => Operation::Extract {
+                pages: self.first.clone(),
+            },
+            Tool::Rotate => Operation::Rotate {
+                pages: self.first.clone(),
+                degrees: self.second.parse()?,
+            },
+            Tool::Mix => Operation::Mix {
+                first_step: positive(&self.first)?,
+                second_step: positive(&self.second)?,
+                reverse_second: self.option,
+            },
+            Tool::BackPages => Operation::BackPages {
+                reverse_back: self.option,
+            },
+        };
+        anyhow::ensure!(!self.output.trim().is_empty(), "Choose an output location");
+        let mut output = PathBuf::from(self.output.trim().trim_matches('"'));
+        if !self.tool.split() && output.extension().is_none() {
+            output.set_extension("pdf");
+        }
+        Ok(Job {
+            files: self.files.iter().map(|f| f.path.clone()).collect(),
+            output,
+            operation: op,
+        })
+    }
+    fn start(&mut self, ctx: &egui::Context) {
+        if self.busy() {
+            return;
+        }
+        let job = match self.job() {
+            Ok(job) => job,
+            Err(e) => {
+                self.phase = Phase::Error;
+                self.status = format!("{e}");
+                self.logs.push(format!("Error: {e:#}"));
+                return;
+            }
+        };
+        self.phase = Phase::Running;
+        self.status = "Processing documents…".into();
+        self.logs.clear();
+        self.last_files.clear();
+        self.last_folder = None;
+        self.activity_open = true;
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let start = Instant::now();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                engine::run(job, |msg| {
+                    let _ = tx.send(Worker::Log(msg));
+                    ctx.request_repaint();
+                })
+            }))
+            .unwrap_or_else(|_| {
+                Err(anyhow!(
+                    "PDF engine stopped unexpectedly. Check the input PDF."
+                ))
+            });
+            let _ = tx.send(Worker::Done(result, start.elapsed().as_secs_f64()));
+            ctx.request_repaint();
+        });
+    }
+    fn poll(&mut self) {
+        let messages: Vec<_> = self
+            .rx
+            .as_ref()
+            .map(|rx| rx.try_iter().collect())
+            .unwrap_or_default();
+        for msg in messages {
+            match msg {
+                Worker::Log(s) => self.logs.push(s),
+                Worker::Done(Ok(r), secs) => {
+                    for w in r.warnings {
+                        self.logs.push(format!("Warning: {w}"));
+                    }
+                    self.logs.push(format!(
+                        "Done: {} PDF(s), {} pages in {:.3}s",
+                        r.files.len(),
+                        r.pages,
+                        secs
+                    ));
+                    self.last_folder = r.files.first().and_then(|p| p.parent()).map(Path::to_owned);
+                    self.last_files = r.files;
+                    self.phase = Phase::Finished;
+                    self.status = format!("{} PDF(s) ready · {:.3}s", self.last_files.len(), secs);
+                    self.rx = None;
+                }
+                Worker::Done(Err(e), _) => {
+                    self.logs.push(format!("Error: {e:#}"));
+                    self.phase = Phase::Error;
+                    self.status = "Job failed — see activity".into();
+                    self.rx = None;
+                }
+            }
+        }
+    }
+    fn open_folder(&mut self) {
+        if let Some(path) = self.last_folder.as_ref() {
+            #[cfg(windows)]
+            let mut cmd = std::process::Command::new("explorer.exe");
+            #[cfg(not(windows))]
+            let mut cmd = std::process::Command::new("xdg-open");
+            if let Err(e) = cmd.arg(path).spawn() {
+                self.logs.push(format!("Cannot open output folder: {e}"));
+            }
+        }
+    }
+    fn nav_item(&mut self, ui: &mut Ui, t: Tool) {
+        let (r, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+        let selected = self.tool == t;
+        let color = if selected {
+            MINT
+        } else if response.hovered() {
+            Color32::WHITE
+        } else {
+            NAV_MUTED
+        };
+        if selected || response.hovered() {
+            ui.painter().rect_filled(r, 7, NAV_ACTIVE);
+        }
+        if selected {
+            ui.painter().rect_filled(
+                Rect::from_min_size(r.min + vec2(0.0, 7.0), vec2(3.0, 22.0)),
+                2,
+                MINT,
+            );
+        }
+        glyph(ui.painter(), r.left_center() + vec2(17.0, 0.0), t, color);
+        ui.painter().text(
+            r.left_center() + vec2(34.0, 0.0),
+            Align2::LEFT_CENTER,
+            t.info().name,
+            FontId::proportional(14.0),
+            if selected { Color32::WHITE } else { color },
+        );
+        if response.clicked() && !self.busy() {
+            self.select_tool(t);
+        }
+    }
+    fn sidebar(&mut self, ctx: &egui::Context) {
+        egui::SidePanel::left("tools")
+            .exact_width(218.0)
+            .resizable(false)
+            .frame(
+                Frame::new()
+                    .fill(NAV)
+                    .inner_margin(Margin::symmetric(14, 20)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(36., 36.), Sense::hover());
+                    document_icon(ui.painter(), r, ACCENT, MINT);
+                    ui.label(
+                        RichText::new("Paperflow")
+                            .size(23.0)
+                            .strong()
+                            .color(Color32::WHITE),
+                    );
+                });
+                ui.add_space(28.0);
+                for (group, tools) in [
+                    ("ORGANIZE", &[Tool::Merge, Tool::Mix, Tool::BackPages][..]),
+                    (
+                        "SPLIT",
+                        &[
+                            Tool::SplitEvery,
+                            Tool::SplitAfter,
+                            Tool::SplitBookmarks,
+                            Tool::SplitSize,
+                        ][..],
+                    ),
+                    ("EDIT PAGES", &[Tool::Extract, Tool::Rotate][..]),
+                ] {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(group).size(11.5).strong().color(NAV_MUTED));
+                    ui.add_space(3.0);
+                    ui.scope(|ui| {
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        for t in tools {
+                            self.nav_item(ui, *t)
                         }
-                        nwg::modal_info_message(
-                            &u.window,
-                            "Processing",
-                            "Wait until the PDF job finishes.",
+                    });
+                    ui.add_space(12.0);
+                }
+                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                    ui.label(RichText::new("v0.2.0").size(12.0).color(NAV_MUTED));
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(9., 10.), Sense::hover());
+                        ui.painter().circle_filled(r.center(), 3.5, MINT);
+                        ui.label(
+                            RichText::new("Local processing")
+                                .size(12.0)
+                                .color(NAV_MUTED),
                         );
+                    });
+                    ui.add_space(3.0);
+                    ui.painter().line_segment(
+                        [
+                            ui.cursor().left_top(),
+                            ui.cursor().left_top() + vec2(ui.available_width(), 0.0),
+                        ],
+                        Stroke::new(1.0_f32, NAV_ACTIVE),
+                    );
+                });
+            });
+    }
+    fn footer(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::bottom("actions")
+            .frame(
+                Frame::new()
+                    .fill(CARD)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .inner_margin(Margin::symmetric(24, 14)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let color = match self.phase {
+                        Phase::Ready => MUTED,
+                        Phase::Running => ACCENT,
+                        Phase::Finished => ACCENT,
+                        Phase::Error => DANGER,
+                    };
+                    if self.busy() {
+                        ui.add(egui::Spinner::new().size(17.0).color(ACCENT));
                     } else {
-                        nwg::stop_thread_dispatch();
+                        let (r, _) = ui.allocate_exact_size(vec2(12.0, 18.0), Sense::hover());
+                        ui.painter().circle_filled(r.center(), 4.0, color);
                     }
-                    Ok(())
-                }
-                E::OnFileDrop => {
-                    u.add_paths(data.on_file_drop().files().into_iter().map(PathBuf::from));
-                    Ok(())
-                }
-                E::OnComboxBoxSelection if h == u.ops.handle => {
-                    u.update_mode();
-                    Ok(())
-                }
-                E::OnNotice if h == u.notice.handle => {
-                    u.receive();
-                    Ok(())
-                }
-                E::OnButtonClick if h == u.add.handle => u.pick_files(),
-                E::OnButtonClick if h == u.browse.handle => u.pick_output(),
-                E::OnButtonClick if h == u.run.handle => u.run(),
-                E::OnButtonClick if h == u.open.handle => u.open(),
-                E::OnButtonClick if h == u.up.handle => {
-                    u.reorder(-1);
-                    Ok(())
-                }
-                E::OnButtonClick if h == u.down.handle => {
-                    u.reorder(1);
-                    Ok(())
-                }
-                E::OnButtonClick if h == u.clear.handle => {
-                    u.files.borrow_mut().clear();
-                    u.refresh_queue(None);
-                    u.dest.set_text("");
-                    Ok(())
-                }
-                E::OnButtonClick if h == u.remove.handle => {
-                    if let Some(i) = u.list.selection() {
-                        u.files.borrow_mut().remove(i);
-                        u.refresh_queue(Some(i.saturating_sub(1)));
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&self.status).size(13.0).strong().color(color),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(&self.status);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let ready = !self.busy()
+                            && self.tool.count_valid(self.files.len())
+                            && !self.output.trim().is_empty();
+                        if primary(
+                            ui,
+                            if self.busy() {
+                                "Processing…"
+                            } else {
+                                self.tool.info().run
+                            },
+                            vec2(155., 40.),
+                            ready,
+                        ) {
+                            self.start(ctx)
+                        }
+                        if secondary(
+                            ui,
+                            "Open output",
+                            vec2(120., 40.),
+                            !self.busy() && self.last_folder.is_some(),
+                        ) {
+                            self.open_folder()
+                        }
+                    });
+                });
+            });
+    }
+    fn queue_card(&mut self, ui: &mut Ui, width: f32, hover_drop: bool) {
+        card().show(ui, |ui| {
+            ui.set_width(width - 36.0);
+            ui.set_min_height(292.0);
+            ui.horizontal(|ui| {
+                heading(ui, "Documents");
+                ui.label(
+                    RichText::new(format!("{}", self.files.len()))
+                        .size(12.0)
+                        .color(ACCENT)
+                        .strong(),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if primary(ui, "+ Add PDFs", vec2(112., 34.), !self.busy()) {
+                        self.add_dialog();
                     }
-                    Ok(())
+                    if !self.files.is_empty()
+                        && secondary(ui, "Clear", vec2(62., 34.), !self.busy())
+                    {
+                        self.files.clear();
+                        self.output.clear();
+                    }
+                });
+            });
+            ui.add_space(5.0);
+            if self.files.is_empty() {
+                let (r, response) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 196.0), Sense::click());
+                let color = if hover_drop || response.hovered() {
+                    ACCENT_LIGHT
+                } else {
+                    Color32::from_rgb(248, 250, 251)
+                };
+                let stroke = Stroke::new(
+                    1.2_f32,
+                    if hover_drop || response.hovered() {
+                        ACCENT
+                    } else {
+                        BORDER
+                    },
+                );
+                ui.painter().rect_filled(r, 10, color);
+                // Deliberately dashed outline for a real drop target.
+                for (a, b) in [
+                    (r.left_top() + vec2(10., 0.), r.right_top() - vec2(10., 0.)),
+                    (
+                        r.left_bottom() + vec2(10., 0.),
+                        r.right_bottom() - vec2(10., 0.),
+                    ),
+                    (
+                        r.left_top() + vec2(0., 10.),
+                        r.left_bottom() - vec2(0., 10.),
+                    ),
+                    (
+                        r.right_top() + vec2(0., 10.),
+                        r.right_bottom() - vec2(0., 10.),
+                    ),
+                ] {
+                    let delta = b - a;
+                    let len = delta.length();
+                    let dir = delta / len;
+                    let mut o = 0.;
+                    while o < len {
+                        ui.painter()
+                            .line_segment([a + dir * o, a + dir * (o + 5.0).min(len)], stroke);
+                        o += 10.0;
+                    }
                 }
-                _ => Ok(()),
-            };
-            if let Err(e) = result {
-                u.log.appendln(&format!("Error: {e:#}"));
-                u.status.set_text("Check inputs");
+                let c = r.center();
+                document_icon(
+                    ui.painter(),
+                    Rect::from_center_size(c - vec2(0., 38.), vec2(46., 46.)),
+                    ACCENT_LIGHT,
+                    ACCENT,
+                );
+                ui.painter().text(
+                    c + vec2(0., 2.),
+                    Align2::CENTER_CENTER,
+                    "Drop PDFs here",
+                    FontId::proportional(18.0),
+                    INK,
+                );
+                ui.painter().text(
+                    c + vec2(0., 26.),
+                    Align2::CENTER_CENTER,
+                    "or click to browse",
+                    FontId::proportional(13.0),
+                    MUTED,
+                );
+
+                if response.clicked() && !self.busy() {
+                    self.add_dialog();
+                }
+            } else {
+                caption(ui, "Files are processed from top to bottom.");
+                let mut command = None;
+                ScrollArea::vertical()
+                    .id_salt("file-queue")
+                    .max_height(196.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for (index, f) in self.files.iter().enumerate() {
+                            let row_color = if index % 2 == 0 {
+                                Color32::from_rgb(249, 251, 252)
+                            } else {
+                                CARD
+                            };
+                            Frame::new()
+                                .fill(row_color)
+                                .stroke(Stroke::new(1.0_f32, BORDER))
+                                .corner_radius(8)
+                                .inner_margin(Margin::symmetric(10, 8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("{:02}", index + 1))
+                                                .color(MUTED)
+                                                .size(12.0)
+                                                .monospace(),
+                                        );
+                                        let (r, _) =
+                                            ui.allocate_exact_size(vec2(34., 38.), Sense::hover());
+                                        document_icon(ui.painter(), r, ACCENT_LIGHT, ACCENT);
+                                        let right = 100.0;
+                                        let content =
+                                            (ui.available_width() - right - 12.0).max(65.0);
+                                        ui.allocate_ui_with_layout(
+                                            vec2(content, 38.0),
+                                            Layout::top_down(Align::Min),
+                                            |ui| {
+                                                ui.spacing_mut().item_spacing.y = 2.0;
+                                                label_trunc(ui, f.name(), INK, 14.0);
+                                                label_trunc(
+                                                    ui,
+                                                    format!(
+                                                        "{}  ·  {}",
+                                                        human_size(f.bytes),
+                                                        f.folder()
+                                                    ),
+                                                    MUTED,
+                                                    11.0,
+                                                );
+                                            },
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                ui.spacing_mut().item_spacing.x = 3.0;
+                                                if small_icon_button(
+                                                    ui,
+                                                    0,
+                                                    !self.busy(),
+                                                    "Remove document",
+                                                ) {
+                                                    command = Some((index, 0));
+                                                }
+                                                if small_icon_button(
+                                                    ui,
+                                                    1,
+                                                    !self.busy() && index + 1 < self.files.len(),
+                                                    "Move down",
+                                                ) {
+                                                    command = Some((index, 1));
+                                                }
+                                                if small_icon_button(
+                                                    ui,
+                                                    -1,
+                                                    !self.busy() && index > 0,
+                                                    "Move up",
+                                                ) {
+                                                    command = Some((index, -1));
+                                                }
+                                            },
+                                        );
+                                    });
+                                });
+                            ui.add_space(3.0);
+                        }
+                    });
+                if let Some((i, dir)) = command {
+                    if dir == 0 {
+                        self.files.remove(i);
+                    } else {
+                        self.files.swap(i, (i as i32 + dir) as usize);
+                    }
+                }
+                ui.add_space(2.0);
+                caption(
+                    ui,
+                    format!(
+                        "{} total",
+                        human_size(self.files.iter().map(|f| f.bytes).sum())
+                    ),
+                );
             }
         });
-        nwg::dispatch_thread_events();
-        nwg::unbind_event_handler(&handler);
-        Ok(())
+    }
+    fn settings_card(&mut self, ui: &mut Ui, width: f32) {
+        let info = self.tool.info();
+        card().show(ui,|ui|{
+            ui.set_width(width-36.0);ui.set_min_height(292.0);
+            heading(ui,"Settings");ui.add_space(9.0);
+            ui.add_enabled_ui(!self.busy(),|ui|{
+                if !info.first.is_empty(){
+                    ui.label(RichText::new(info.first).strong().size(13.0));
+                    ui.add_sized(vec2(ui.available_width(),33.0),TextEdit::singleline(&mut self.first).margin(Margin::symmetric(8,6)));
+                    caption(ui,info.first_hint);
+                    ui.add_space(7.0);
+                }
+                if !info.second.is_empty(){
+                    ui.label(RichText::new(info.second).strong().size(13.0));
+                    if self.tool==Tool::Rotate{
+                        ui.horizontal(|ui|{for a in ["90","180","270"]{let checked=self.second==a;if ui.selectable_label(checked,format!("{a}°")).clicked(){self.second=a.into();}}});
+                    }else{ui.add_sized(vec2(ui.available_width(),33.0),TextEdit::singleline(&mut self.second).margin(Margin::symmetric(8,6)));}
+                    ui.add_space(7.0);
+                }
+                if !info.option.is_empty(){ui.checkbox(&mut self.option,info.option);}
+            });
+            if self.tool==Tool::Merge{
+                caption(ui,"A bookmark marks the first page of each input document.");
+                ui.add_space(12.0);
+            }
+            if self.tool==Tool::BackPages{caption(ui,"The first PDF contains the front pages. The second PDF contains the corresponding backs.");}
+            ui.separator();ui.add_space(5.0);
+            let valid=self.tool.count_valid(self.files.len());
+            ui.horizontal(|ui|{
+                let(r,_)=ui.allocate_exact_size(vec2(10.,16.),Sense::hover());ui.painter().circle_filled(r.center(),4.,if valid{ACCENT}else{MUTED});
+                ui.label(RichText::new(if valid{"Input count ready"}else{info.needs}).color(if valid{ACCENT}else{MUTED}).size(12.5));
+            });
+            ui.add_space(6.0);
+            caption(ui,"Original documents are never overwritten.");
+        });
+    }
+    fn output_card(&mut self, ui: &mut Ui) {
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            heading(ui, "Output");
+            ui.label(
+                RichText::new(if self.tool.split() {
+                    "Destination folder"
+                } else {
+                    "Save as PDF"
+                })
+                .size(13.)
+                .color(MUTED),
+            );
+            let avail = ui.available_width();
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(!self.busy(), |ui| {
+                    ui.add_sized(
+                        vec2((avail - 116.0).max(100.), 37.0),
+                        TextEdit::singleline(&mut self.output)
+                            .margin(Margin::symmetric(8, 8))
+                            .hint_text(if self.tool.split() {
+                                "Choose a folder for the split PDFs"
+                            } else {
+                                "Choose a new output file"
+                            }),
+                    );
+                    if secondary(ui, "Browse…", vec2(105., 37.), true) {
+                        self.output_dialog();
+                    }
+                });
+            });
+            if self.tool.split() {
+                caption(
+                    ui,
+                    "Numbered PDF parts are written into the selected folder.",
+                );
+            }
+        });
+    }
+    fn activity(&mut self, ui: &mut Ui) {
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                heading(ui, "Activity");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if secondary(
+                        ui,
+                        if self.activity_open { "Hide" } else { "Show" },
+                        vec2(59., 28.),
+                        true,
+                    ) {
+                        self.activity_open = !self.activity_open
+                    }
+                    if self.activity_open && !self.logs.is_empty() {
+                        if secondary(ui, "Copy log", vec2(82., 28.), true) {
+                            ui.ctx().copy_text(self.logs.join("\n"));
+                        }
+                    }
+                });
+            });
+            if self.activity_open {
+                ui.add_space(2.);
+                if self.logs.is_empty() {
+                    caption(ui, "Processing messages and results will appear here.");
+                } else {
+                    ScrollArea::vertical()
+                        .id_salt("activity-scroll")
+                        .max_height(128.)
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            for line in &self.logs {
+                                let color = if line.starts_with("Error:") {
+                                    DANGER
+                                } else if line.starts_with("Warning:") {
+                                    Color32::from_rgb(147, 86, 14)
+                                } else if line.starts_with("Done:") {
+                                    ACCENT
+                                } else {
+                                    MUTED
+                                };
+                                ui.label(RichText::new(line).color(color).size(12.5));
+                            }
+                        });
+                    if !self.last_files.is_empty() {
+                        ui.add_space(4.0);
+                        caption(
+                            ui,
+                            self.last_files
+                                .iter()
+                                .take(3)
+                                .map(|p| p.file_name().unwrap_or_default().to_string_lossy())
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                        );
+                    }
+                }
+            }
+        });
+    }
+    fn render(&mut self, ctx: &egui::Context) {
+        self.poll();
+        if self.busy() {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
+        if self.busy() && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.status = "Wait until processing finishes".into();
+        }
+        let dropped = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect::<Vec<_>>()
+        });
+        if !dropped.is_empty() {
+            self.add_paths(dropped);
+        }
+        let hover_drop = ctx.input(|i| !i.raw.hovered_files.is_empty());
+        self.sidebar(ctx);
+        self.footer(ctx);
+        egui::CentralPanel::default()
+            .frame(
+                Frame::new()
+                    .fill(BG)
+                    .inner_margin(Margin::symmetric(24, 20)),
+            )
+            .show(ctx, |ui| {
+                ScrollArea::vertical()
+                    .id_salt("workspace-scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let i = self.tool.info();
+                        ui.label(RichText::new(i.heading).strong().size(31.0).color(INK));
+                        ui.label(RichText::new(i.description).size(15.).color(MUTED));
+                        ui.add_space(15.);
+                        let w = ui.available_width();
+                        if w >= 640.0 {
+                            let left = (w * 0.60 - 6.).max(350.);
+                            let right = w - left - 12.;
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = 12.0;
+                                ui.allocate_ui_with_layout(
+                                    vec2(left, 0.),
+                                    Layout::top_down(Align::Min),
+                                    |ui| self.queue_card(ui, left, hover_drop),
+                                );
+                                ui.allocate_ui_with_layout(
+                                    vec2(right, 0.),
+                                    Layout::top_down(Align::Min),
+                                    |ui| self.settings_card(ui, right),
+                                );
+                            });
+                        } else {
+                            self.queue_card(ui, w, hover_drop);
+                            ui.add_space(9.);
+                            self.settings_card(ui, w);
+                        }
+                        ui.add_space(10.);
+                        self.output_card(ui);
+                        ui.add_space(10.);
+                        self.activity(ui);
+                        ui.add_space(6.);
+                    });
+            });
+    }
+}
+
+#[cfg(windows)]
+impl eframe::App for Paperflow {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.render(ctx);
+    }
+}
+
+#[cfg(windows)]
+fn app_icon() -> egui::IconData {
+    let n = 64usize;
+    let mut rgba = vec![0u8; n * n * 4];
+    for y in 0..n {
+        for x in 0..n {
+            let cx = x as f32 - 31.5;
+            let cy = y as f32 - 31.5;
+            let dx = (cx.abs() - 21.).max(0.);
+            let dy = (cy.abs() - 21.).max(0.);
+            if dx * dx + dy * dy > 100. {
+                continue;
+            }
+            let mut color = [8, 119, 108, 255];
+            // Mint sheet silhouette, folded upper corner, and two written lines.
+            let outline = ((x == 22 || x == 42) && (17..=47).contains(&y))
+                || ((y == 17 || y == 47) && (22..=42).contains(&x));
+            let folded = (x >= 34 && x <= 42 && y >= 17 && y <= 25 && x - 34 == y - 17)
+                || (x == 34 && (17..=25).contains(&y))
+                || (y == 25 && (34..=42).contains(&x));
+            if outline || folded || ((y == 33 || y == 39) && (27..=37).contains(&x)) {
+                color = [120, 239, 194, 255];
+            }
+            rgba[(y * n + x) * 4..(y * n + x) * 4 + 4].copy_from_slice(&color);
+        }
+    }
+    egui::IconData {
+        rgba,
+        width: n as u32,
+        height: n as u32,
+    }
+}
+#[cfg(windows)]
+fn main() {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1180., 790.])
+            .with_min_inner_size([930., 650.])
+            .with_icon(app_icon()),
+        renderer: eframe::Renderer::Glow,
+        centered: true,
+        ..Default::default()
+    };
+    let result = eframe::run_native(
+        "Paperflow",
+        options,
+        Box::new(|cc| {
+            style(&cc.egui_ctx);
+            let mut app = Paperflow::new();
+            app.add_paths(std::env::args_os().skip(1).map(PathBuf::from));
+            Ok(Box::new(app))
+        }),
+    );
+    if let Err(error) = result {
+        rfd::MessageDialog::new()
+            .set_title("Paperflow could not start")
+            .set_description(format!(
+                "{error}\n\nThe interface requires a working Windows OpenGL graphics driver."
+            ))
+            .set_level(rfd::MessageLevel::Error)
+            .show();
+    }
+}
+
+// Linux-only software rendering of the actual egui layout. This supplies a
+// reproducible screenshot even in build environments without a window server.
+#[cfg(not(windows))]
+#[path = "paperflow/preview.rs"]
+mod preview;
+#[cfg(not(windows))]
+fn main() {
+    if let Err(e) = preview::main() {
+        eprintln!("{e:#}");
+        std::process::exit(1);
     }
 }
