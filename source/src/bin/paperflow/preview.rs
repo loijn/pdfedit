@@ -113,15 +113,35 @@ fn screenshot(path: &Path, mut app: Paperflow, width: u32, height: u32) -> Resul
     let ctx = egui::Context::default();
     style(&ctx);
     ctx.set_pixels_per_point(1.0);
+    let mut pending_textures = None;
     if app.tool.editor() {
         if let Some(f) = app.files.first() {
             let path = f.path.clone();
             let r = paperflow::preview_pdf::Renderer::open(&path)?;
             app.editor
-                .set_mock_first(&path, r.count()?, r.render(0, 2000)?, &ctx);
+                .set_mock_first(&path, r.count()?, r.render(0, 400)?, &ctx);
+            let layout_input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    pos2(0., 0.),
+                    vec2(width as f32, height as f32),
+                )),
+                max_texture_side: Some(8192),
+                time: Some(0.),
+                ..Default::default()
+            };
+            let initial = ctx.run(layout_input, |c| app.render(c));
+            // Preserve the font atlas emitted in this initial pass for the
+            // software screenshot renderer.
+            let target = app.editor.mock_render_target();
+            app.editor
+                .set_mock_first(&path, r.count()?, r.render(0, target)?, &ctx);
+            pending_textures = Some(initial.textures_delta);
         }
     }
     let mut textures = HashMap::new();
+    if let Some(delta) = pending_textures {
+        apply_textures(&mut textures, &delta);
+    }
     let mut final_output = None;
     for i in 0..4 {
         let raw = egui::RawInput {
@@ -129,7 +149,8 @@ fn screenshot(path: &Path, mut app: Paperflow, width: u32, height: u32) -> Resul
                 pos2(0., 0.),
                 vec2(width as f32, height as f32),
             )),
-            time: Some(i as f64 / 60.0),
+            time: Some((i + 1) as f64 / 60.0),
+            max_texture_side: Some(8192),
             ..Default::default()
         };
         let output = ctx.run(raw, |c| app.render(c));
@@ -431,6 +452,85 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn ctrl_wheel_zooms_continuously_around_pointer_and_normal_wheel_pans() {
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let mut app = Paperflow::new();
+        app.select_tool(Tool::CustomSplit);
+        app.files = vec![FileEntry {
+            path: "zoom-test.pdf".into(),
+            bytes: 5000,
+        }];
+        app.output = "kept.pdf".into();
+        let im = image::RgbaImage::from_pixel(120, 180, image::Rgba([255, 255, 255, 255]));
+        app.editor
+            .set_mock(Path::new("zoom-test.pdf"), vec![im; 56], &ctx);
+        app.editor.mock_zoom("150");
+        for i in 0..4 {
+            frame(&mut app, &ctx, vec![], i as f64 * 0.016);
+        }
+        let pointer = app.editor.preview_clip().unwrap().center() + vec2(40., -30.);
+        let old = app.editor.painted_page().unwrap();
+        let uv_before = (pointer - old.min) / old.size();
+        let wheel = |delta: f32, ctrl: bool| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0., delta),
+            modifiers: if ctrl {
+                egui::Modifiers::CTRL
+            } else {
+                egui::Modifiers::NONE
+            },
+        };
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(pointer), wheel(120., true)],
+            0.1,
+        );
+        for i in 0..25 {
+            frame(&mut app, &ctx, vec![], 0.12 + i as f64 * 0.02);
+        }
+        let enlarged = app.editor.painted_page().unwrap();
+        assert!(enlarged.width() > old.width() * 1.3, "Ctrl+wheel must zoom");
+        assert!(
+            (uv_before - (pointer - enlarged.min) / enlarged.size()).length() < 0.025,
+            "cursor anchor moved: {old:?} -> {enlarged:?}"
+        );
+        assert_ne!(app.editor.zoom_label(), "150% width");
+        assert_eq!(app.editor.kept_count(), 55);
+        let label = app.editor.zoom_label();
+        frame(&mut app, &ctx, vec![wheel(-120., false)], 0.7);
+        for i in 0..25 {
+            frame(&mut app, &ctx, vec![], 0.72 + i as f64 * 0.02);
+        }
+        let panned = app.editor.painted_page().unwrap();
+        assert!(panned.top() < enlarged.top() - 60.);
+        assert_eq!(app.editor.zoom_label(), label);
+        frame(&mut app, &ctx, vec![wheel(-120., true)], 1.3);
+        for i in 0..25 {
+            frame(&mut app, &ctx, vec![], 1.32 + i as f64 * 0.02);
+        }
+        assert!(app.editor.painted_page().unwrap().width() < enlarged.width() * 0.8);
+        let label = app.editor.zoom_label();
+        frame(
+            &mut app,
+            &ctx,
+            vec![
+                egui::Event::PointerMoved(pos2(1050., 400.)),
+                wheel(240., true),
+            ],
+            2.0,
+        );
+        for i in 0..25 {
+            frame(&mut app, &ctx, vec![], 2.02 + i as f64 * 0.02);
+        }
+        assert_eq!(
+            app.editor.zoom_label(),
+            label,
+            "Ctrl+wheel outside preview must not zoom the PDF"
+        );
     }
     #[test]
     fn large_custom_split_list_scrolls_and_selects_independently() {

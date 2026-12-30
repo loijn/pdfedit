@@ -1102,7 +1102,7 @@ impl Paperflow {
                     ui.add_space(6.0);
                 }
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                    ui.label(RichText::new("v0.5.4").size(12.0).color(NAV_MUTED));
+                    ui.label(RichText::new("v0.5.5").size(12.0).color(NAV_MUTED));
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(9., 10.), Sense::hover());
                         ui.painter().circle_filled(r.center(), 3.5, MINT);
