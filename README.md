@@ -1,5 +1,11 @@
-# Paperflow 0.5.3 — native Rust PDF, image and XML workbench
+# Paperflow 0.5.4 — native Rust PDF, image and XML workbench
 An independent Windows PDF, image and XML utility written in Rust, with a graphical app and optional command-line program. It does not use PDFsam's code, copy its interface, or require Java.
+
+## What's new in 0.5.4 — refined Custom split layout
+- Fixed-size preview and page-list viewports, with inset clipping and dedicated non-overlay scrollbar space. Fit page always displays the complete page with no scrollbar. Zoomed pages are confined to the inner viewing rectangle while scrolling or resizing.
+- Consistent card corners, button sizes, navigation icons, page-row spacing, square teal checkboxes, and clear selected-page/keep/remove states. The output controls remain outside the preview area.
+- GPU mipmap filtering makes downscaled PDF previews smoother. Preview rendering remains asynchronous and the recent-page cache remains limited to five pages; saved PDFs are built from original PDF objects, not screenshots.
+- Other tools, PDF output semantics, and the faster image conversion engine are unchanged.
 
 ## What's new in 0.5.3 — larger Custom split preview
 - Dedicated two-pane editor: a large preview occupies the majority of the workspace, with a scrollable page list to its right. Click page names to inspect them without changing the keep/remove selection; use checkboxes to keep or remove pages. Keep all, Remove all and Invert are still available.

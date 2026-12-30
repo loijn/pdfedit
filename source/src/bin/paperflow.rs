@@ -1102,7 +1102,7 @@ impl Paperflow {
                     ui.add_space(6.0);
                 }
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                    ui.label(RichText::new("v0.5.3").size(12.0).color(NAV_MUTED));
+                    ui.label(RichText::new("v0.5.4").size(12.0).color(NAV_MUTED));
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(9., 10.), Sense::hover());
                         ui.painter().circle_filled(r.center(), 3.5, MINT);
@@ -1580,7 +1580,7 @@ impl Paperflow {
     }
     fn editor_workspace(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Custom split").strong().size(27.).color(INK));
+            ui.label(RichText::new("Custom split").strong().size(31.).color(INK));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if primary(
                     ui,
@@ -1614,14 +1614,17 @@ impl Paperflow {
         self.editor
             .sync(self.files.first().map(|f| f.path.as_path()), ctx);
         self.editor.poll(ctx);
-        let height = (ui.available_height() - 49.).max(220.);
+        let height = (ui.available_height() - 44. - ui.spacing().item_spacing.y).max(1.);
         self.editor.show(ui, self.phase == Phase::Running, height);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Save as").size(13.).color(MUTED));
             let avail = ui.available_width();
             ui.add_enabled_ui(!self.busy() && !self.files.is_empty(), |ui| {
                 ui.add_sized(
-                    vec2((avail - 204.).max(100.), 34.),
+                    vec2(
+                        (avail - 185. - 2. * ui.spacing().item_spacing.x).max(1.),
+                        34.,
+                    ),
                     TextEdit::singleline(&mut self.output)
                         .margin(Margin::symmetric(8, 6))
                         .hint_text("Choose a new output PDF"),

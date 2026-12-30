@@ -117,10 +117,8 @@ fn screenshot(path: &Path, mut app: Paperflow, width: u32, height: u32) -> Resul
         if let Some(f) = app.files.first() {
             let path = f.path.clone();
             let r = paperflow::preview_pdf::Renderer::open(&path)?;
-            let images = (0..r.count()?)
-                .map(|i| r.render(i, 2000))
-                .collect::<Result<Vec<_>>>()?;
-            app.editor.set_mock(&path, images, &ctx);
+            app.editor
+                .set_mock_first(&path, r.count()?, r.render(0, 2000)?, &ctx);
         }
     }
     let mut textures = HashMap::new();
@@ -158,6 +156,9 @@ pub(super) fn main() -> Result<()> {
         app.select_tool(Tool::CustomSplit);
         let path = PathBuf::from(args.get(5).context("Editor preview requires a PDF path")?);
         app.add_paths([path]);
+        if let Some(zoom) = args.get(6) {
+            app.editor.mock_zoom(zoom);
+        }
         app.output = r"C:\Documents\Selected pages.pdf".into();
     } else if mode == "images" {
         app.select_tool(Tool::ImagesPdf);
@@ -330,23 +331,106 @@ mod tests {
         }
         assert_eq!(app.editor.kept_count(), 2);
         // Selecting a preview must not change the saved-page selection.
-        click(&mut app, &ctx, pos2(1003., 340.), 0.2);
+        click(&mut app, &ctx, pos2(1003., 334.), 0.2);
         assert_eq!(app.editor.selected(), 1);
         assert_eq!(app.editor.kept_count(), 2);
         // Checkboxes alone determine what the extraction job keeps.
-        click(&mut app, &ctx, pos2(934., 300.), 0.3);
+        click(&mut app, &ctx, pos2(940., 291.), 0.3);
         assert_eq!(app.editor.selected(), 1);
         assert_eq!(app.editor.kept_count(), 1);
         assert!(matches!(app.job().unwrap().operation,Operation::Extract{pages} if pages=="2"));
-        click(&mut app, &ctx, pos2(301., 118.), 0.4);
+        click(&mut app, &ctx, pos2(309., 120.), 0.4);
         assert_eq!(app.editor.selected(), 2);
-        click(&mut app, &ctx, pos2(934., 381.), 0.5);
+        click(&mut app, &ctx, pos2(940., 379.), 0.5);
         assert!(matches!(app.job().unwrap().operation,Operation::Extract{pages} if pages=="2-3"));
-        click(&mut app, &ctx, pos2(1013., 202.), 0.6);
+        click(&mut app, &ctx, pos2(1034., 208.), 0.6);
         assert_eq!(app.editor.kept_count(), 0);
         assert!(app.job().is_err());
-        click(&mut app, &ctx, pos2(1070., 202.), 0.7);
+        click(&mut app, &ctx, pos2(1113., 208.), 0.7);
         assert!(matches!(app.job().unwrap().operation,Operation::Extract{pages} if pages=="1-3"));
+    }
+    #[test]
+    fn zoomed_preview_stays_inside_viewport_when_scrolling_and_resizing() {
+        for landscape in [false, true] {
+            let ctx = egui::Context::default();
+            style(&ctx);
+            let mut app = Paperflow::new();
+            app.select_tool(Tool::CustomSplit);
+            app.files = vec![FileEntry {
+                path: "clip-test.pdf".into(),
+                bytes: 5000,
+            }];
+            app.output = "kept.pdf".into();
+            let (w, h) = if landscape { (130, 80) } else { (80, 130) };
+            let im = image::RgbaImage::from_pixel(w, h, image::Rgba([255, 255, 255, 255]));
+            app.editor
+                .set_mock(Path::new("clip-test.pdf"), vec![im; 56], &ctx);
+            let mut time = 0.;
+            for zoom in ["page", "width", "150", "200"] {
+                app.editor.mock_zoom(zoom);
+                // Logical window dimensions, including the minimum supported size.
+                for (size, dpi) in [
+                    (vec2(1180., 790.), 1.),
+                    (vec2(930., 650.), 1.5),
+                    (vec2(1400., 910.), 1.25),
+                ] {
+                    for step in 0..8 {
+                        time += 0.033;
+                        let screen = Rect::from_min_size(pos2(0., 0.), size);
+                        let mut events = vec![];
+                        if step == 3 && zoom != "page" {
+                            let center = app.editor.preview_clip().unwrap().center();
+                            events = vec![
+                                egui::Event::PointerMoved(center),
+                                egui::Event::MouseWheel {
+                                    unit: egui::MouseWheelUnit::Point,
+                                    delta: vec2(-220., -270.),
+                                    modifiers: egui::Modifiers::NONE,
+                                },
+                            ];
+                        }
+                        let mut input = egui::RawInput {
+                            screen_rect: Some(screen),
+                            time: Some(time),
+                            events,
+                            ..Default::default()
+                        };
+                        input
+                            .viewports
+                            .get_mut(&egui::ViewportId::ROOT)
+                            .unwrap()
+                            .native_pixels_per_point = Some(dpi);
+                        let out = ctx.run(input, |c| app.render(c));
+                        assert!((out.pixels_per_point - dpi).abs() < 0.01);
+                        let preview = app.editor.preview_clip().expect("preview bounds");
+                        let list = app.editor.list_clip().expect("list bounds");
+                        assert!(screen.contains_rect(preview), "preview {preview:?} outside {screen:?}; actual context {:?}, {zoom} {size:?} dpi {dpi}, step {step}", ctx.screen_rect());
+                        assert!(screen.contains_rect(list), "list {list:?} outside {screen:?}; actual context {:?}, {zoom} {size:?} dpi {dpi}, step {step}", ctx.screen_rect());
+                        assert!(preview.right() < list.left());
+                        let primitives = ctx.tessellate(out.shapes, out.pixels_per_point);
+                        let mut page_mesh = 0;
+                        for p in primitives {
+                            if let egui::epaint::Primitive::Mesh(mesh) = p.primitive {
+                                // Font atlas is Managed(0); the only other rendered
+                                // texture in this mocked editor is the PDF page.
+                                if mesh.texture_id != egui::TextureId::Managed(0) {
+                                    assert!(preview.expand(0.1).contains_rect(p.clip_rect),
+                                        "page spill at {zoom}, {size:?}, {dpi}: {:?} vs {preview:?}", p.clip_rect);
+                                    if zoom == "page" {
+                                        assert!(
+                                            preview.contains_rect(mesh.calc_bounds()),
+                                            "fit-page is cropped"
+                                        );
+                                    }
+                                    page_mesh += 1;
+                                }
+                            }
+                        }
+                        assert!(page_mesh > 0, "missing PDF preview for {zoom}");
+                    }
+                }
+            }
+        }
     }
     #[test]
     fn large_custom_split_list_scrolls_and_selects_independently() {
@@ -388,7 +472,7 @@ mod tests {
             "list should scroll far beyond the initial rows; got {selected}"
         );
         assert_eq!(app.editor.kept_count(), 55);
-        click(&mut app, &ctx, pos2(934., 420.), 0.9);
+        click(&mut app, &ctx, pos2(940., 420.), 0.9);
         assert_eq!(app.editor.selected(), selected);
         assert_eq!(app.editor.kept_count(), 54);
     }
