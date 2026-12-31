@@ -10,7 +10,7 @@ use image::{
 use lopdf::{Document, Object, ObjectId, Stream};
 use rayon::prelude::*;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::{Cursor, Read, Write},
     path::{Path, PathBuf},
     time::Instant,
@@ -297,7 +297,7 @@ fn optimize_stream(s: &mut Stream, mode: Mode, channels: usize) -> Result<(usize
     }
     Ok((0, 0, 0))
 }
-fn optimize_pdf(data: &[u8], mode: Mode) -> Result<(Option<Vec<u8>>, String, usize)> {
+fn optimize_pdf(data: &[u8], mode: Mode, strip: bool) -> Result<(Option<Vec<u8>>, String, usize)> {
     let mut doc = Document::load_mem(data).context("Reading PDF")?;
     let n = doc.get_pages().len();
     ensure!(n > 0, "No readable PDF pages");
@@ -310,6 +310,29 @@ fn optimize_pdf(data: &[u8], mode: Mode) -> Result<(Option<Vec<u8>>, String, usi
             "signed PDF left unchanged to protect signatures".into(),
             n,
         ));
+    }
+    let mut metadata_removed = 0;
+    let mut metadata_skipped = 0;
+    let mut protected = HashSet::new();
+    if strip {
+        metadata_removed = crate::strip_metadata::pdf(&mut doc);
+        for (&id, o) in doc.objects.iter_mut() {
+            if let Ok(s) = o.as_stream_mut() {
+                if is_image(s) && single_filter(s, b"DCTDecode") && !s.dict.has(b"F") {
+                    match crate::strip_metadata::jpeg(&s.content) {
+                        Ok((Some(bytes), n)) => {
+                            s.set_content(bytes);
+                            metadata_removed += n;
+                        }
+                        Ok((None, _)) => {}
+                        Err(_) => {
+                            metadata_skipped += 1;
+                            protected.insert(id);
+                        }
+                    }
+                }
+            }
+        }
     }
     // Resolve direct/indirect DeviceRGB, DeviceGray and ICCBased RGB/gray.
     // ICC profile references remain unchanged; no color-profile conversion.
@@ -355,7 +378,13 @@ fn optimize_pdf(data: &[u8], mode: Mode) -> Result<(Option<Vec<u8>>, String, usi
     let mut work: Vec<_> = doc
         .objects
         .iter_mut()
-        .filter_map(|(&id, o)| o.as_stream_mut().ok().map(|s| (id, s)))
+        .filter_map(|(&id, o)| {
+            if protected.contains(&id) {
+                None
+            } else {
+                o.as_stream_mut().ok().map(|s| (id, s))
+            }
+        })
         .collect();
     let mut streams = 0;
     let mut images = 0;
@@ -424,15 +453,20 @@ fn optimize_pdf(data: &[u8], mode: Mode) -> Result<(Option<Vec<u8>>, String, usi
     doc.trailer.remove(b"XRefStm");
     let mut out = Vec::new();
     doc.save_to(&mut out)?;
-    if out.len() >= data.len() {
-        return Ok((None, "already optimized".into(), n));
+    let metadata_note = if strip {
+        format!("; {metadata_removed} metadata item(s) removed; {metadata_skipped} protected/unsupported embedded JPEG(s) skipped")
+    } else {
+        String::new()
+    };
+    if out.len() >= data.len() && metadata_removed == 0 {
+        return Ok((None, format!("already optimized{metadata_note}"), n));
     }
     let check = Document::load_mem(&out).context("Validating optimized PDF")?;
     ensure!(
         check.get_pages().len() == n,
         "Page count changed during optimization"
     );
-    Ok((Some(out),format!("{streams} optimized streams, {jpeg_streams} lossless JPEG streams, {} duplicate images, {removed} unused objects, {images} reduced-detail images",duplicate.len()),n))
+    Ok((Some(out),format!("{streams} optimized streams, {jpeg_streams} lossless JPEG streams, {} duplicate images, {removed} unused objects, {images} reduced-detail images{metadata_note}",duplicate.len()),n))
 }
 fn push_chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
     out.extend_from_slice(&(data.len() as u32).to_be_bytes());
@@ -477,6 +511,27 @@ fn png_chunks(data: &[u8]) -> Result<Vec<(&[u8], &[u8], &[u8])>> {
         "Invalid PNG structure"
     );
     Ok(chunks)
+}
+fn strip_png(data: &[u8]) -> Result<(Option<Vec<u8>>, usize)> {
+    let chunks = png_chunks(data)?;
+    ensure!(!chunks.iter().any(|c| c.0 == b"dSIG"), "Signed PNG");
+    let mut out = data[..8].to_vec();
+    let mut n = 0;
+    for (kind, payload, bytes) in chunks {
+        match kind {
+            b"tEXt" | b"zTXt" | b"iTXt" | b"tIME" => n += 1,
+            b"eXIf" => match crate::strip_metadata::orientation_exif(payload) {
+                Some(exif) if exif == payload => out.extend_from_slice(bytes),
+                Some(exif) => {
+                    push_chunk(&mut out, kind, &exif);
+                    n += 1;
+                }
+                None => n += 1,
+            },
+            _ => out.extend_from_slice(bytes),
+        }
+    }
+    Ok(((n > 0).then_some(out), n))
 }
 fn optimize_png(data: &[u8]) -> Result<Option<Vec<u8>>> {
     let chunks = png_chunks(data)?;
@@ -621,8 +676,7 @@ fn optimize_image(
             Ok(Some(bytes)) => Ok((
                 Some(bytes),
                 None,
-                "lossless JPEG Huffman optimization (original coefficients and metadata kept)"
-                    .into(),
+                "lossless JPEG Huffman optimization (original coefficients kept)".into(),
             )),
             Ok(None) => Ok((
                 None,
@@ -641,6 +695,43 @@ fn optimize_image(
             "format kept unchanged; safe optimizer unavailable".into(),
         )),
     }
+}
+fn optimize_image_with_metadata(
+    data: &[u8],
+    mode: Mode,
+    strip: bool,
+) -> Result<(Option<Vec<u8>>, Option<&'static str>, String)> {
+    if !strip {
+        return optimize_image(data, mode);
+    }
+    let result = match image::guess_format(data).ok() {
+        Some(ImageFormat::Jpeg) => crate::strip_metadata::jpeg(data),
+        Some(ImageFormat::Png) => strip_png(data),
+        _ => {
+            let (candidate, ext, note) = optimize_image(data, mode)?;
+            return Ok((
+                candidate,
+                ext,
+                format!("{note}; metadata stripping unsupported for source format"),
+            ));
+        }
+    };
+    let (stripped, removed) = match result {
+        Ok(v) => v,
+        Err(e) => return Ok((None, None, format!("metadata stripping skipped: {e:#}"))),
+    };
+    let input = stripped.as_deref().unwrap_or(data);
+    let (candidate, ext, note) = match optimize_image(input, mode) {
+        Ok(v) => v,
+        Err(e) if stripped.is_some() => (
+            None,
+            None,
+            format!("metadata only; further compression skipped: {e:#}"),
+        ),
+        Err(e) => return Err(e),
+    };
+    let result = candidate.or(stripped);
+    Ok((result,ext,format!("{note}; {removed} descriptive metadata item(s) removed (orientation/color data retained)")))
 }
 fn destination(folder: &Path, src: &Path, ext: Option<&str>) -> PathBuf {
     let stem = src.file_stem().unwrap_or_default().to_string_lossy();
@@ -672,6 +763,7 @@ pub fn run(
     folder: PathBuf,
     pdf: bool,
     mode: Mode,
+    strip_metadata: bool,
     progress: impl Fn(String) + Sync,
 ) -> Result<Report> {
     mode.validate()?;
@@ -721,28 +813,42 @@ pub fn run(
                 );
                 let data = std::fs::read(src)?;
                 let (candidate, ext, n, note) = if pdf {
-                    let (c, m, n) = optimize_pdf(&data, mode)?;
+                    let (c, m, n) = optimize_pdf(&data, mode, strip_metadata)?;
                     (c, None, n, m)
                 } else {
-                    let (c, e, m) = optimize_image(&data, mode)?;
+                    let (c, e, m) = optimize_image_with_metadata(&data, mode, strip_metadata)?;
                     (c, e, 0, m)
                 };
                 Ok((data, candidate, ext, n, note))
             })
             .collect();
         for (src, prepared) in group.iter().zip(results) {
-            let result = (|| -> Result<(PathBuf, u64, u64, usize, String)> {
+            let result = (|| -> Result<(PathBuf, u64, u64, usize, String, bool)> {
                 let (data, candidate, ext, n, note) = prepared?;
-                let smaller = candidate.as_ref().filter(|b| b.len() < data.len());
-                let bytes = smaller.map(Vec::as_slice).unwrap_or(&data);
-                let path = destination(&folder, src, if smaller.is_some() { ext } else { None });
+                let candidate = candidate
+                    .as_ref()
+                    .filter(|b| strip_metadata || b.len() < data.len());
+                let bytes = candidate.map(Vec::as_slice).unwrap_or(&data);
+                let path = destination(&folder, src, if candidate.is_some() { ext } else { None });
                 let mut tmp = tempfile::NamedTempFile::new_in(&folder)?;
                 tmp.write_all(bytes)?;
                 tmp.persist_noclobber(&path).map_err(|e| e.error)?;
-                Ok((path, data.len() as u64, bytes.len() as u64, n, note))
+                let note = if bytes.len() > data.len() {
+                    format!("{note}; metadata stripping resulted in a larger PDF")
+                } else {
+                    note
+                };
+                Ok((
+                    path,
+                    data.len() as u64,
+                    bytes.len() as u64,
+                    n,
+                    note,
+                    bytes == data.as_slice(),
+                ))
             })();
             match result {
-                Ok((path, a, b, n, note)) => {
+                Ok((path, a, b, n, note, identical)) => {
                     let saved = if a == 0 {
                         0.
                     } else {
@@ -754,7 +860,7 @@ pub fn run(
                         a,
                         b,
                         saved,
-                        if a == b {
+                        if identical {
                             format!("unchanged ({note})")
                         } else {
                             note
@@ -762,7 +868,7 @@ pub fn run(
                     ));
                     stats.input_bytes += a;
                     stats.output_bytes += b;
-                    stats.unchanged += usize::from(a == b);
+                    stats.unchanged += usize::from(identical);
                     report.files.push(path);
                     report.pages += n;
                 }

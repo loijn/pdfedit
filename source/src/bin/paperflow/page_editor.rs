@@ -1022,7 +1022,7 @@ impl PageEditor {
             if n > 0 {
                 ui.label("Page");
                 let mut page = self.selected + 1;
-                if ui
+                let edit = ui
                     .add_sized(
                         vec2(47., 32.),
                         egui::DragValue::new(&mut page)
@@ -1030,9 +1030,9 @@ impl PageEditor {
                             .speed(1.)
                             .update_while_editing(false),
                     )
-                    .on_hover_text("Enter a page number or drag to navigate")
-                    .changed()
-                {
+                    .on_hover_text("Enter a page number or drag to navigate");
+                animated_outline(ui, &edit);
+                if edit.changed() {
                     self.select(page - 1, true);
                 }
                 caption(ui, format!("/ {n}"));

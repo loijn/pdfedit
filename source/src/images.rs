@@ -72,6 +72,30 @@ fn decode(path: &Path) -> Result<(image::RgbaImage, bool)> {
         Err(e) => Err(e),
     }
 }
+/// Display-only preview. Respect orientation, prefer color-managed Windows
+/// codecs when available, and cap the GPU texture size without modifying output.
+pub fn comparison_preview(path: &Path, max_edge: u32) -> Result<image::RgbaImage> {
+    #[cfg(windows)]
+    let im = crate::native_windows::decode_image(path)
+        .map(|v| v.0)
+        .or_else(|_| decode(path).map(|v| v.0))?;
+    #[cfg(not(windows))]
+    let im = decode(path)?.0;
+    let (w, h) = im.dimensions();
+    let scale = (max_edge as f64 / w.max(h) as f64)
+        .min((12_000_000.0 / (w as f64 * h as f64)).sqrt())
+        .min(1.);
+    if scale < 1.0 {
+        Ok(image::imageops::resize(
+            &im,
+            (w as f64 * scale).round().max(1.) as u32,
+            (h as f64 * scale).round().max(1.) as u32,
+            image::imageops::FilterType::Lanczos3,
+        ))
+    } else {
+        Ok(im)
+    }
+}
 fn prepare(path: &Path) -> Result<PreparedImage> {
     // Read only possible compressed passthrough inputs, then fall back to
     // the normal native/Rust decoders for other formats or unsupported variants.
@@ -253,7 +277,7 @@ pub fn convert(
     );
     let catalog = doc.add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages_root});
     doc.trailer.set("Root", catalog);
-    let info=doc.add_object(dictionary!{"Producer"=>Object::string_literal("Paperflow 0.9.0"),"Title"=>Object::string_literal("Images to PDF")});
+    let info=doc.add_object(dictionary!{"Producer"=>Object::string_literal("Paperflow 0.10.0"),"Title"=>Object::string_literal("Images to PDF")});
     doc.trailer.set("Info", info);
     let start = Instant::now();
     let mut tmp = NamedTempFile::new_in(parent)?;

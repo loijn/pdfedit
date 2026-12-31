@@ -1,5 +1,11 @@
-# Paperflow 0.9.0 — native Rust PDF, image and XML workbench
+# Paperflow 0.10.0 — native Rust PDF, image and XML workbench
 An independent Windows PDF, image and XML utility written in Rust, with a graphical app and optional command-line program. It does not use PDFsam's code, copy its interface, or require Java.
+
+## What's new in 0.10.0 — metadata controls and compression comparison
+- **Strip metadata** is an optional, independent checkbox for both PDF and image compression, including lossless and lossy modes. Off by default. Supported JPEG EXIF/XMP/IPTC/comments and PNG descriptive text/time/EXIF data are removed while preserving orientation, ICC/color and other display-critical data. PDFs remove document Info, standard XMP metadata references and supported embedded JPEG descriptive metadata. Bookmarks, page content and attachments are retained. This is not a complete privacy sanitization tool: unknown/private metadata, attachment contents and visible personal information may remain. Unsupported image formats may be unchanged; signed/encrypted PDFs and protected JPEG/PNG containers are not stripped.
+- **Preview comparison…** opens a synchronized side-by-side view using the actual result produced by the compression engine in a temporary folder. Choose a queued file, inspect PDF pages with Previous/Next, and compare file size and savings. Ctrl+wheel, zoom buttons, Fit, 1:1 preview pixels and drag-to-pan are shared between both panes. Change compression or metadata settings and click Update preview to regenerate. Closing releases the temporary result; export still runs the normal compression job. Image comparison uses the first frame; preview resolution is bounded (up to 3072 pixels for PDF, 4096 for images, subject to the GPU and 12 MP image-preview cap). Zooming beyond rendered detail magnifies those preview pixels; the actual saved image is not downscaled by preview.
+- Lengthy compression explanations are now behind a compact animated **i** icon. Artifact warnings stay visible. The metadata checkbox, comparison controls, information icon, quality sliders, input focus outlines and page-navigation controls use matching short hover/press/selection transitions in both light and dark themes.
+- Original inputs remain untouched. Normal compression never produces an output larger than the original; when requested metadata has been removed, the result is retained even if a PDF becomes slightly larger. Output size and savings are based on the actual generated file.
 
 ## What's new in 0.9.0 — compression, speed and dark mode
 - Lossless JPEG entropy optimization now rewrites Huffman codes while preserving quantized coefficients, sampling, resolution, scan structure, EXIF/ICC and other application segments. Supports conventional 8-bit sequential/baseline and progressive Huffman JPEGs, including restart markers, grayscale and CMYK. Already optimized JPEGs may not shrink; malformed/unsupported, multi-picture, authenticity-marker and trailing-payload JPEGs are kept unchanged. PDF DCT image streams use the same lossless optimizer.
@@ -98,7 +104,7 @@ No installer, Java, account, network connection or background service is require
 - Split every N pages, split after listed pages, split at an outline level, or split by maximum serialized size (MiB). A single page exceeding the requested maximum remains a whole page and produces a warning.
 - Extract (CLI only): supports ordered, deduplicated ranges such as all, odd, even, 1,3-5,8-, and descending ranges like 5-2.
 - Rotate: previews and alters page rotation without rasterization.
-- Compress PDFs / Compress images: batch lossless optimization or optional JPEG-quality compression.
+- Compress PDFs / Compress images: batch lossless optimization or optional image-detail reduction; optional metadata stripping and actual before/after comparison.
 - Alternate mix: interleave groups of pages from two PDFs, optionally reverse the second, and retain remaining pages.
 - Insert back pages: interleave equal-length front/back scan PDFs, optionally reversing the backs.
 
@@ -144,6 +150,8 @@ The Windows renderer and additional installed image codecs were cross-compiled, 
 .\paperflow-cli.exe compress-pdf C:\output --balanced input.pdf
 .\paperflow-cli.exe compress-pdf C:\output --maximum input.pdf
 .\paperflow-cli.exe compress-images C:\output --quality=70 photo.jpg picture.png
+.\paperflow-cli.exe compress-images C:\output --strip-metadata photo.jpg picture.png
+.\paperflow-cli.exe compress-pdf C:\output --balanced --strip-metadata input.pdf
 ```
 
 ## Build from source
@@ -154,6 +162,7 @@ cargo build --release --locked --bins
 For GNU use a matching MinGW toolchain with windres on PATH (or set WINDRES to the resource compiler path) and cargo build --release --locked --target x86_64-pc-windows-gnu --bins.
 
 ## Validation
+- v0.10.0: 22 Rust tests and eight independent regression suites passed. Metadata tests verify exact lossless JPEG pixels, EXIF orientation, ICC, PNG alpha, PDF page text and rendered pixels, PDF Info/XMP stripping, attachment/bookmark retention, signature protection and auxiliary-payload protection. Comparison uses the same compression engine and temporary results; headless interaction and screenshot checks cover the new controls. Windows executables are cross-compiled, not tested on a Windows desktop.
 - v0.9.0: 20 Rust tests and seven independent regression suites, including exact decoded JPEG pixel equality for baseline/progressive, all standard sampling modes and restart markers, grayscale and CMYK, EXIF, and DCT image streams inside PDFs. Real RGB ICCBased PDF image test confirms lossy preset reduces size while preserving text and geometry. Both Windows executables were cross-compiled; native Windows runtime testing is outstanding. Headless screenshots show real egui layouts.
 - v0.8.0: 19 Rust tests passed, including new page-list sorting and rotated tile mapping. Independent compression tests checked pixel/text equality, bookmarks/attachments, signed file copy, output collisions, PNG/BMP pixel equality, transparency, JPEG quality/EXIF and PDF image geometry, and unchanged TIFF. Windows binaries were cross-compiled; native Windows execution is untested.
 - v0.7.0: 17 Rust tests passed, including cropped-render alignment at high zoom, shared split grouping, clipping, cursor anchoring, and bookmark boundaries. All five independent Python regression suites also passed. Both PE files contain seven RT_ICON images and an RT_GROUP_ICON resource. Windows runtime testing remains outstanding.

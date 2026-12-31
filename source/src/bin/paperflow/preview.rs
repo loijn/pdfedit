@@ -113,6 +113,15 @@ fn screenshot(path: &Path, mut app: Paperflow, width: u32, height: u32) -> Resul
     let ctx = egui::Context::default();
     style(&ctx);
     ctx.set_pixels_per_point(1.0);
+    if app.comparison.open && app.tool.compression() && !app.files.is_empty() {
+        let opts = ComparisonOptions {
+            pdf: app.tool == Tool::CompressPdf,
+            mode: app.compression_mode(),
+            strip: app.strip_metadata,
+        };
+        app.comparison
+            .mock_prepare(app.files[0].path.clone(), opts, &ctx)?;
+    }
     let mut pending_textures = None;
     if app.tool.editor() {
         if let Some(f) = app.files.first() {
@@ -158,7 +167,7 @@ fn screenshot(path: &Path, mut app: Paperflow, width: u32, height: u32) -> Resul
         apply_textures(&mut textures, &delta);
     }
     let mut final_output = None;
-    for i in 0..4 {
+    for i in 0..24 {
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 pos2(0., 0.),
@@ -218,13 +227,20 @@ pub(super) fn main() -> Result<()> {
         .into();
     } else if matches!(
         mode,
-        "compress-pdf" | "compress-pdf-max" | "compress-images" | "compress-high"
+        "compress-pdf"
+            | "compress-pdf-max"
+            | "compress-images"
+            | "compress-high"
+            | "compare-pdf"
+            | "compare-image"
     ) {
-        app.select_tool(if mode == "compress-images" || mode == "compress-high" {
-            Tool::CompressImages
-        } else {
-            Tool::CompressPdf
-        });
+        app.select_tool(
+            if mode == "compress-images" || mode == "compress-high" || mode == "compare-image" {
+                Tool::CompressImages
+            } else {
+                Tool::CompressPdf
+            },
+        );
         let names = if app.tool.image_input() {
             ["1.png", "2.jpg", "3.bmp"]
         } else {
@@ -245,6 +261,21 @@ pub(super) fn main() -> Result<()> {
         if mode == "compress-high" {
             app.compression_lossy = true;
             app.compression_quality = 30;
+        }
+        app.strip_metadata = true;
+        if mode.starts_with("compare-") {
+            let path = PathBuf::from(args.get(5).context("Comparison requires source path")?);
+            app.files = vec![FileEntry {
+                bytes: std::fs::metadata(&path)?.len(),
+                path,
+            }];
+            app.comparison.open = true;
+            if mode == "compare-image" {
+                app.compression_lossy = true;
+                app.compression_quality = 35;
+            } else {
+                app.pdf_compression = 1;
+            }
         }
     } else if mode == "images" {
         app.select_tool(Tool::ImagesPdf);
@@ -355,6 +386,51 @@ mod tests {
             }],
             t + 0.016,
         );
+    }
+    #[test]
+    fn compression_controls_open_info_and_comparison() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("test.png");
+        image::RgbImage::from_pixel(80, 100, image::Rgb([15, 110, 98]))
+            .save(&source)
+            .unwrap();
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let mut app = Paperflow::new();
+        app.select_tool(Tool::CompressImages);
+        app.add_paths([source.clone()]);
+        app.output = dir.path().display().to_string();
+        frame(&mut app, &ctx, vec![], 0.);
+        frame(&mut app, &ctx, vec![], 0.1);
+        assert!(!app.strip_metadata);
+        click(&mut app, &ctx, pos2(1127., 138.), 0.2);
+        assert!(ctx.memory(|m| m.any_popup_open()));
+        click(&mut app, &ctx, pos2(350., 80.), 0.4);
+        assert!(!ctx.memory(|m| m.any_popup_open()));
+        click(&mut app, &ctx, pos2(827., 246.), 0.6);
+        assert!(app.strip_metadata);
+        assert!(matches!(
+            app.job().unwrap().operation,
+            Operation::CompressImages {
+                strip_metadata: true,
+                ..
+            }
+        ));
+        click(&mut app, &ctx, pos2(981., 288.), 0.8);
+        assert!(app.comparison.open, "preview button should open modal");
+        for i in 0..100 {
+            frame(&mut app, &ctx, vec![], 1.0 + i as f64 * 0.02);
+            if !app.comparison.working() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!app.comparison.working());
+        assert!(app.comparison.open);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert!(app.comparison.test_has_pair());
+        app.comparison.close();
+        assert!(!app.comparison.open);
     }
     #[test]
     fn dark_mode_and_pdf_preset_controls() {

@@ -9,6 +9,9 @@ use paperflow::engine::{self, Job, Operation, Report};
 #[path = "paperflow/page_editor.rs"]
 mod page_editor;
 use page_editor::PageEditor;
+#[path = "paperflow/compression_preview.rs"]
+mod compression_preview;
+use compression_preview::{Comparison, Options as ComparisonOptions};
 use std::{
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver},
@@ -582,6 +585,69 @@ fn card() -> Frame {
 fn caption(ui: &mut Ui, s: impl Into<String>) {
     ui.label(RichText::new(s.into()).color(muted()).size(13.0));
 }
+fn compression_info(ui: &mut Ui, pdf: bool) {
+    let (rect, r) = ui.allocate_exact_size(vec2(26., 26.), Sense::click());
+    let id = ui.make_persistent_id("compression-info-popup");
+    let is_open = ui.memory(|m| m.is_popup_open(id));
+    let hover = motion(ui, &r, true);
+    let press = press_motion(ui, &r, true);
+    let active = ui
+        .ctx()
+        .animate_bool_with_time(r.id.with("info-active"), is_open, 0.14);
+    let c = rect.center();
+    let p = ui.painter();
+    p.circle(
+        c,
+        10. - press * 0.7,
+        blend(card_color(), accent_light(), hover.max(active)),
+        Stroke::new(1.2_f32, blend(border(), accent(), hover.max(active))),
+    );
+    p.text(
+        c,
+        Align2::CENTER_CENTER,
+        "i",
+        FontId::proportional(14.),
+        if hover.max(active) > 0.05 {
+            accent()
+        } else {
+            muted()
+        },
+    );
+    let r = r.on_hover_text("Compression information");
+    if r.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(id));
+    }
+    egui::popup::popup_below_widget(
+        ui,
+        id,
+        &r,
+        egui::popup::PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            ui.set_min_width(300.);
+            ui.set_max_width(330.);
+            heading(ui, "Compression information");
+            if pdf {
+                caption(ui,"Lossless optimizes streams and embedded images without reducing quality. Balanced and Maximum reduce only eligible raster image detail; text and vectors remain intact.");
+                ui.add_space(5.);
+                caption(ui,"Signed and encrypted PDFs are left unchanged. Strip metadata removes supported document Info/XMP and descriptive JPEG metadata; attachments and bookmarks are retained.");
+            } else {
+                caption(ui,"Lossless supports JPEG and PNG; BMP/PNM may convert to PNG. Adjust quality supports JPEG and opaque PNG. Lower quality may introduce artifacts and is not a target file size.");
+                ui.add_space(5.);
+                caption(ui,"Strip metadata removes supported EXIF, XMP, IPTC, comments and PNG text/time data. Orientation and color information are retained. Unsupported formats may be unchanged.");
+            }
+            ui.add_space(5.);
+            caption(ui,"Already optimized or protected files may not shrink. Metadata removal can make a PDF slightly larger. This is not a complete privacy sanitization tool.");
+        },
+    );
+}
+fn compression_quality_slider(ui: &mut Ui, value: &mut u8) {
+    let r = ui.add(
+        egui::Slider::new(value, 10..=95)
+            .suffix("%")
+            .show_value(true),
+    );
+    animated_outline(ui, &r);
+}
 fn heading(ui: &mut Ui, s: &str) {
     ui.label(RichText::new(s).strong().size(17.0).color(ink()));
 }
@@ -927,6 +993,8 @@ struct Paperflow {
     saved_queues: [Vec<FileEntry>; 6],
     compression_lossy: bool,
     compression_quality: u8,
+    strip_metadata: bool,
+    comparison: Comparison,
     image_auto_sort: bool,
     image_size: paperflow::images::PageSize,
     editor: PageEditor,
@@ -961,6 +1029,8 @@ impl Paperflow {
             image_auto_sort: true,
             compression_lossy: false,
             compression_quality: 80,
+            strip_metadata: false,
+            comparison: Comparison::default(),
             image_size: paperflow::images::PageSize::A4,
             editor: PageEditor::default(),
             xml_auto_sort: true,
@@ -999,7 +1069,9 @@ impl Paperflow {
         if t.compression() {
             self.compression_lossy = false;
             self.pdf_compression = 0;
+            self.strip_metadata = false;
         }
+        self.comparison.close();
         self.first = i.first_default.into();
         self.second = i.second_default.into();
         self.option = i.option_default;
@@ -1221,9 +1293,11 @@ impl Paperflow {
             }
             Tool::CompressPdf => Operation::CompressPdf {
                 mode: self.compression_mode(),
+                strip_metadata: self.strip_metadata,
             },
             Tool::CompressImages => Operation::CompressImages {
                 mode: self.compression_mode(),
+                strip_metadata: self.strip_metadata,
             },
             Tool::Rotate => {
                 if self.editor.count() > 0 {
@@ -1316,17 +1390,15 @@ impl Paperflow {
                         self.logs.push(format!("Warning: {w}"));
                     }
                     let compression_summary = r.compression.as_ref().map(|stats| {
-                        let summary = format!(
-                            "{} → {} · {:.1}% saved",
-                            human_size(stats.input_bytes),
-                            human_size(stats.output_bytes),
-                            stats.savings()
-                        );
+                        let change=stats.savings();
+                        let summary = format!("{} → {} · {:.1}% {}",
+                            human_size(stats.input_bytes),human_size(stats.output_bytes),
+                            change.abs(),if change<0.{"larger"}else{"saved"});
                         self.logs.push(format!(
                             "Done: {summary} · {} file(s) unchanged · {:.3}s",
                             stats.unchanged, secs
                         ));
-                        if stats.input_bytes==stats.output_bytes{
+                        if stats.input_bytes==stats.output_bytes && stats.unchanged==r.files.len(){
                             self.logs.push("No smaller result was available for these settings. See per-file reasons above.".into());
                             format!("{} · no reduction possible",human_size(stats.input_bytes))
                         }else{summary}
@@ -1665,7 +1737,8 @@ impl Paperflow {
                     hover_drop || response.hovered(),
                     0.15,
                 );
-                let color = blend(input_bg(), accent_light(), a);
+                let pressed = press_motion(ui, &response, !self.busy());
+                let color = blend(input_bg(), accent_light(), a.max(pressed));
                 let stroke = Stroke::new(1.2_f32, blend(border(), accent(), a));
                 ui.painter().rect_filled(r, 10, color);
                 // Deliberately dashed outline for a real drop target.
@@ -1855,11 +1928,16 @@ impl Paperflow {
                 ui.spacing_mut().interact_size.y=24.0;
                 ui.spacing_mut().item_spacing.y=5.0;
             }
-            heading(ui,"Settings");ui.add_space(7.0);
+            ui.horizontal(|ui|{
+                heading(ui,"Settings");
+                if self.tool.compression(){
+                    ui.with_layout(Layout::right_to_left(Align::Center),|ui|compression_info(ui,self.tool==Tool::CompressPdf));
+                }
+            });ui.add_space(7.0);
             ui.add_enabled_ui(!self.busy(),|ui|{
                 if !info.first.is_empty(){
                     ui.label(RichText::new(info.first).strong().size(13.0));
-                    ui.add_sized(vec2(ui.available_width(),33.0),TextEdit::singleline(&mut self.first).margin(Margin::symmetric(8,6)));
+                    let r=ui.add_sized(vec2(ui.available_width(),33.0),TextEdit::singleline(&mut self.first).margin(Margin::symmetric(8,6)));animated_outline(ui,&r);
                     caption(ui,info.first_hint);
                     ui.add_space(7.0);
                 }
@@ -1867,7 +1945,7 @@ impl Paperflow {
                     ui.label(RichText::new(info.second).strong().size(13.0));
                     if self.tool==Tool::Rotate{
                         ui.horizontal(|ui|{for a in ["90","180","270"]{let checked=self.second==a;if animated_choice(ui,checked,&format!("{a}°")){self.second=a.into();}}});
-                    }else{ui.add_sized(vec2(ui.available_width(),33.0),TextEdit::singleline(&mut self.second).margin(Margin::symmetric(8,6)));}
+                    }else{let r=ui.add_sized(vec2(ui.available_width(),33.0),TextEdit::singleline(&mut self.second).margin(Margin::symmetric(8,6)));animated_outline(ui,&r);}
                     ui.add_space(7.0);
                 }
                 if self.tool.compression(){
@@ -1879,9 +1957,9 @@ impl Paperflow {
                             }
                         });
                         match self.pdf_compression{
-                            0=>{ui.label(RichText::new("No additional image artifacts").color(accent()).size(12.5).strong());caption(ui,"Optimize streams and embedded images without altering decoded content.");}
-                            1=>{caption(ui,"Reduce image detail where it saves space. Text and vectors stay intact.");compression_warning(ui,"Some image artifacts are possible, especially on scans.",false);}
-                            _=>{caption(ui,"Stronger reduction of embedded image detail. Text and vectors stay intact.");compression_warning(ui,"High compression: visible artifacts and reduced scanned-text legibility are likely.",true);}
+                            1=>compression_warning(ui,"Some image artifacts are possible.",false),
+                            2=>compression_warning(ui,"High compression: visible artifacts and reduced scanned-text legibility are likely.",true),
+                            _=>{}
                         }
                     }else{
                         ui.horizontal(|ui|{
@@ -1892,16 +1970,23 @@ impl Paperflow {
                             ui.add_space(5.);
                             ui.horizontal(|ui|{
                                 ui.label(RichText::new("Quality").strong());
-                                ui.add(egui::Slider::new(&mut self.compression_quality,10..=95).suffix("%").show_value(true));
+                                compression_quality_slider(ui,&mut self.compression_quality);
                             });
-                            caption(ui,"Lower quality = stronger compression. This is not a target size.");
                             let high=self.compression_quality<=45;
-                            let message=if high{"High compression: visible artifacts and reduced text legibility are likely."} else if self.compression_quality<=70{"Warning: artifacts may be visible, especially on text and fine lines."}else{"Lossy: image detail may be altered even at high quality."};
+                            let message=if high{"High compression: visible artifacts and reduced text legibility are likely."}else if self.compression_quality<=70{"Artifacts may be visible on text and fine lines."}else{"Lossy: image detail may be altered."};
                             compression_warning(ui,message,high);
-                        }else{
-                            ui.label(RichText::new("No additional image artifacts").color(accent()).size(12.5).strong());
-                            caption(ui,"Repack JPEG coefficients and PNG streams without reducing quality.");
                         }
+                    }
+                    ui.add_space(7.);
+                    ui.separator();
+                    ui.add_space(3.);
+                    animated_check(ui,&mut self.strip_metadata,"Strip metadata").on_hover_text("Remove supported descriptive metadata; keep orientation and color data.");
+                    ui.add_space(7.);
+                    let opts=ComparisonOptions{pdf:self.tool==Tool::CompressPdf,mode:self.compression_mode(),strip:self.strip_metadata};
+                    let preview_enabled=!self.files.is_empty()&&!self.comparison.working();
+                    let preview_width=ui.available_width();
+                    if secondary(ui,"Preview comparison…",vec2(preview_width,34.),preview_enabled){
+                        self.comparison.open_file(&self.files,opts,ui.ctx());
                     }
                 }else if self.tool.images(){
                     ui.label(RichText::new("Page size").strong());
@@ -1938,12 +2023,6 @@ impl Paperflow {
                 caption(ui,"First frame of animated or multi-image files. Common formats are built in; others depend on Windows codecs.");
                 ui.add_space(4.0);
             }
-            if self.tool.compression(){
-                ui.add_space(3.);
-                caption(ui,if self.tool==Tool::CompressPdf {"Signed and encrypted PDFs are left unchanged. Balanced and Maximum only reduce eligible embedded images; they do not flatten pages."}else{"Lossless supports JPEG and PNG; BMP/PNM may convert to PNG. Adjust quality supports JPEG and opaque PNG. Other formats may be unchanged. Converted files may lose format-specific metadata."});
-                ui.add_space(4.);
-                caption(ui,"Already optimized or unsupported files are copied unchanged. Outputs are never larger than the source.");
-            }
             if self.tool==Tool::BackPages{caption(ui,"The first PDF contains the front pages. The second PDF contains the corresponding backs.");}
             ui.separator();ui.add_space(5.0);
             let valid=self.tool.count_valid(self.files.len());
@@ -1951,8 +2030,7 @@ impl Paperflow {
                 let(r,_)=ui.allocate_exact_size(vec2(10.,16.),Sense::hover());ui.painter().circle_filled(r.center(),4.,if valid{accent()}else{muted()});
                 ui.label(RichText::new(if valid{"Input count ready"}else{info.needs}).color(if valid{accent()}else{muted()}).size(12.5));
             });
-            ui.add_space(6.0);
-            caption(ui,"Original documents are never overwritten.");
+            if !self.tool.compression(){ui.add_space(6.0);caption(ui,"Original documents are never overwritten.");}
         });
     }
     fn output_card(&mut self, ui: &mut Ui) {
@@ -1975,7 +2053,7 @@ impl Paperflow {
             let avail = ui.available_width();
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(!self.busy(), |ui| {
-                    ui.add_sized(
+                    let response = ui.add_sized(
                         vec2((avail - 116.0).max(100.), 37.0),
                         TextEdit::singleline(&mut self.output)
                             .margin(Margin::symmetric(8, 8))
@@ -1985,6 +2063,7 @@ impl Paperflow {
                                 "Choose a new output file"
                             }),
                     );
+                    animated_outline(ui, &response);
                     if secondary(ui, "Browse…", vec2(105., 37.), true) {
                         self.output_dialog();
                     }
@@ -2116,11 +2195,12 @@ impl Paperflow {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(info.first).strong().size(13.));
                         ui.add_enabled_ui(!self.busy(), |ui| {
-                            ui.add_sized(
+                            let edit = ui.add_sized(
                                 vec2(115., 30.),
                                 TextEdit::singleline(&mut self.first)
                                     .margin(Margin::symmetric(8, 5)),
                             );
+                            animated_outline(ui, &edit);
                         });
                         if self.tool == Tool::Rotate {
                             ui.add_enabled_ui(!self.busy(), |ui| {
@@ -2163,7 +2243,7 @@ impl Paperflow {
             );
             let avail = ui.available_width();
             ui.add_enabled_ui(!self.busy() && !self.files.is_empty(), |ui| {
-                ui.add_sized(
+                let edit = ui.add_sized(
                     vec2(
                         (avail - 185. - 2. * ui.spacing().item_spacing.x).max(1.),
                         34.,
@@ -2176,6 +2256,7 @@ impl Paperflow {
                             "Choose a new output PDF"
                         }),
                 );
+                animated_outline(ui, &edit);
                 if secondary(ui, "Browse…", vec2(100., 34.), true) {
                     self.output_dialog();
                 }
@@ -2200,6 +2281,7 @@ impl Paperflow {
             apply_theme(ctx, self.dark);
         }
         self.poll();
+        self.comparison.poll(ctx);
         if self.busy() {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
@@ -2214,7 +2296,7 @@ impl Paperflow {
                 .filter_map(|f| f.path.clone())
                 .collect::<Vec<_>>()
         });
-        if !dropped.is_empty() {
+        if !dropped.is_empty() && !self.comparison.open {
             self.add_paths(dropped);
         }
         let hover_drop = ctx.input(|i| !i.raw.hovered_files.is_empty());
@@ -2268,6 +2350,17 @@ impl Paperflow {
                         ui.add_space(6.);
                     });
             });
+        if self.tool.compression() {
+            self.comparison.show(
+                ctx,
+                &self.files,
+                self.tool == Tool::CompressPdf,
+                &mut self.pdf_compression,
+                &mut self.compression_lossy,
+                &mut self.compression_quality,
+                &mut self.strip_metadata,
+            );
+        }
     }
 }
 

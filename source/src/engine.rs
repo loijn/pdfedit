@@ -14,9 +14,11 @@ use tempfile::NamedTempFile;
 pub enum Operation {
     CompressPdf {
         mode: crate::compress::Mode,
+        strip_metadata: bool,
     },
     CompressImages {
         mode: crate::compress::Mode,
+        strip_metadata: bool,
     },
     ImagesToPdf {
         size: crate::images::PageSize,
@@ -414,7 +416,7 @@ impl<'a> Assembler<'a> {
             dictionary! {"EmbeddedFiles"=>dictionary!{"Names"=>Object::Array(names)}},
         );
         catalog.set("AF", Object::Array(associated));
-        let mut info = dictionary! {"Producer"=>Object::string_literal("Paperflow 0.9.0"),"Title"=>Object::string_literal("Merged PDF")};
+        let mut info = dictionary! {"Producer"=>Object::string_literal("Paperflow 0.10.0"),"Title"=>Object::string_literal("Merged PDF")};
         for key in [b"Author".as_slice(), b"Subject", b"Keywords"] {
             let values = sources
                 .iter()
@@ -925,11 +927,19 @@ pub fn run(job: Job, progress: impl Fn(String) + Sync) -> Result<Report> {
         output,
         operation,
     } = job;
-    if let Operation::CompressPdf { mode } = &operation {
-        return crate::compress::run(files, output, true, *mode, progress);
+    if let Operation::CompressPdf {
+        mode,
+        strip_metadata,
+    } = &operation
+    {
+        return crate::compress::run(files, output, true, *mode, *strip_metadata, progress);
     }
-    if let Operation::CompressImages { mode } = &operation {
-        return crate::compress::run(files, output, false, *mode, progress);
+    if let Operation::CompressImages {
+        mode,
+        strip_metadata,
+    } = &operation
+    {
+        return crate::compress::run(files, output, false, *mode, *strip_metadata, progress);
     }
     if let Operation::MergeXml { include_filenames } = &operation {
         return crate::xml_merge::merge(files, output, *include_filenames, progress);
