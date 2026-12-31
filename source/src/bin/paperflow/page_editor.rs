@@ -29,9 +29,12 @@ impl Zoom {
 }
 const MIN_ZOOM: f32 = 0.10;
 const MAX_ZOOM: f32 = 8.0;
-const MAX_PREVIEW_EDGE: u32 = 8192;
-const MAX_PREVIEW_PIXELS: f32 = 16_000_000.;
-const CACHE_BYTES: usize = 128 * 1024 * 1024;
+// Render at 150% of the v0.5.5 physical-pixel target (225% of pixel count).
+// Scale the safety ceilings too, while still respecting the GPU's own limit.
+const PREVIEW_RENDER_SCALE: f32 = 1.5;
+const MAX_PREVIEW_EDGE: u32 = 12_288;
+const MAX_PREVIEW_PIXELS: f32 = 36_000_000.;
+const CACHE_BYTES: usize = 192 * 1024 * 1024;
 const SCROLL_GUTTER: f32 = 13.;
 const RENDER_SETTLE_SECONDS: f64 = 0.14;
 type RenderRequest = (usize, u32);
@@ -1009,9 +1012,9 @@ fn scroll_bar(
 fn resolution_is_close(current: u32, desired: u32) -> bool {
     current >= desired && current <= desired.saturating_add(64) || current.abs_diff(desired) <= 24
 }
-// Render at the actual physical pixel resolution. A small tolerance in the
-// cache check avoids re-rendering for single-pixel rounding changes. Bound by
-// the device's maximum texture, an edge limit, and a pixel budget.
+// Supersample the actual physical pixel resolution by 1.5x in both axes.
+// A small cache tolerance avoids re-rendering for single-pixel rounding
+// changes. Bound by the device's maximum texture, edge and pixel budgets.
 fn render_target(paper: Vec2, dpi: f32, texture_limit: usize) -> u32 {
     let long = paper.x.max(paper.y).max(1.);
     let short = paper.x.min(paper.y).max(1.);
@@ -1019,7 +1022,8 @@ fn render_target(paper: Vec2, dpi: f32, texture_limit: usize) -> u32 {
     let cap = area_cap
         .min(MAX_PREVIEW_EDGE as f32)
         .min(texture_limit.max(1) as f32);
-    let desired = (long * dpi).round().max(192.);
+    let previous_target = (long * dpi).round().max(192.);
+    let desired = (previous_target * PREVIEW_RENDER_SCALE).round();
     desired.min(cap).max(1.) as u32
 }
 fn snap_to_pixels(rect: Rect, dpi: f32) -> Rect {
@@ -1085,10 +1089,10 @@ mod tests {
         let fit = render_target(vec2(400., 600.), 1., 8192);
         let hidpi = render_target(vec2(400., 600.), 1.5, 8192);
         let zoomed = render_target(vec2(1200., 1800.), 1., 8192);
-        assert!((600..=616).contains(&fit));
-        assert!((900..=916).contains(&hidpi));
-        assert!((1800..=1816).contains(&zoomed));
-        assert_eq!(render_target(vec2(8000., 8000.), 2., 8192), 4000);
+        assert_eq!(fit, 900);
+        assert_eq!(hidpi, 1350);
+        assert_eq!(zoomed, 2700);
+        assert!((5999..=6000).contains(&render_target(vec2(8000., 8000.), 2., 8192)));
         assert_eq!(render_target(vec2(8000., 8000.), 2., 2048), 2048);
         let ctx = egui::Context::default();
         let mut editor = PageEditor::default();
@@ -1118,6 +1122,41 @@ mod tests {
         editor.cache(0, zoomed, texture);
         editor.request(0, fit, true);
         assert_eq!(rx.try_recv().unwrap(), (0, fit), "rerender on zoom out too");
+    }
+    #[test]
+    fn supersampling_scales_every_zoom_and_dpi_by_one_and_a_half() {
+        let viewport = Rect::from_min_size(pos2(0., 0.), vec2(620., 460.));
+        for source in [vec2(595., 842.), vec2(842., 595.)] {
+            for zoom in [
+                Zoom::FitPage,
+                Zoom::FitWidth,
+                Zoom::Free(0.1),
+                Zoom::Free(0.5),
+                Zoom::Free(1.25),
+                Zoom::Free(2.),
+                Zoom::Free(4.),
+                Zoom::Free(8.),
+            ] {
+                let layout = ViewLayout::new(viewport, source, zoom);
+                for dpi in [1., 1.25, 1.5, 2.] {
+                    let long = layout.paper_size.x.max(layout.paper_size.y).max(1.);
+                    let short = layout.paper_size.x.min(layout.paper_size.y).max(1.);
+                    let old_limit = (16_000_000. * long / short).sqrt().floor().min(8192.);
+                    let old_target = (long * dpi).round().max(192.).min(old_limit) as u32;
+                    let expected = (old_target as f32 * 1.5).round() as u32;
+                    let actual = render_target(layout.paper_size, dpi, 16_384);
+                    assert!(
+                        actual.abs_diff(expected) <= 2,
+                        "zoom {}: old {old_target}, new {actual}, expected {expected}",
+                        zoom.label()
+                    );
+                    assert!(actual <= MAX_PREVIEW_EDGE);
+                    assert!((actual as f32).powi(2) * short / long <= MAX_PREVIEW_PIXELS + 2.);
+                    assert!(render_target(layout.paper_size, dpi, 2048) <= 2048);
+                }
+            }
+        }
+        assert_eq!(render_target(vec2(20_000., 1000.), 2., 16_384), 12_288);
     }
     #[test]
     fn cursor_anchor_preserves_document_point_without_edge_clamping() {

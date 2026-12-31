@@ -1,5 +1,10 @@
-# Paperflow 0.5.5 — native Rust PDF, image and XML workbench
+# Paperflow 0.6.0 — native Rust PDF, image and XML workbench
 An independent Windows PDF, image and XML utility written in Rust, with a graphical app and optional command-line program. It does not use PDFsam's code, copy its interface, or require Java.
+
+## What's new in 0.6.0 — higher-resolution PDF previews
+- Custom split renders each preview at **1.5× the width and height** of the v0.5.5 target resolution at the same zoom and display DPI, providing up to 2.25× as many pixels. The page stays the same size on screen, with no mipmap filtering.
+- The preview limits increase from 8192 to 12,288 pixels on the longest edge and from 16 to 36 megapixels, subject to the graphics device's texture-size limit. The five-page cache also has a 192 MiB texture budget. The active page is refreshed asynchronously after zoom settles; higher resolution may take longer to render, especially at extreme zoom. Source scans still cannot gain detail they did not contain.
+- Continuous Ctrl + wheel zoom, cursor-centered navigation, clipping fixes, and all previous tools and optimizations are retained. Saving pages preserves their original PDF objects, not the higher-resolution preview.
 
 ## What's new in 0.5.5 — sharper PDF previews and continuous zoom
 - Hold Ctrl and scroll over the page to zoom smoothly toward the pointer, from 10% to 800% of fit width. Normal wheel scrolling pans the page; drag the page or use the scrollbars to move around. Fit page, Fit width, and common zoom percentages remain available from the dropdown. Ctrl-wheel over the right-hand page list does not change PDF zoom.
