@@ -1,4 +1,5 @@
 use super::*;
+use paperflow::preview_pdf::Region;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::mpsc::Sender,
@@ -8,6 +9,8 @@ enum Event {
     Count(usize),
     Image(usize, u32, image::RgbaImage),
     Failed(usize, u32, String),
+    Detail(DetailKey, image::RgbaImage),
+    DetailFailed(DetailKey, String),
     PreviewError(String),
     OpenError(String),
 }
@@ -29,15 +32,24 @@ impl Zoom {
 }
 const MIN_ZOOM: f32 = 0.10;
 const MAX_ZOOM: f32 = 8.0;
-// Render at 150% of the v0.5.5 physical-pixel target (225% of pixel count).
-// Scale the safety ceilings too, while still respecting the GPU's own limit.
-const PREVIEW_RENDER_SCALE: f32 = 1.5;
-const MAX_PREVIEW_EDGE: u32 = 12_288;
-const MAX_PREVIEW_PIXELS: f32 = 36_000_000.;
-const CACHE_BYTES: usize = 192 * 1024 * 1024;
+// Keep whole-page fallback modest. Crisp detail uses independently rendered
+// physical-pixel tiles, not a huge texture of the whole zoomed PDF.
+const BASE_EDGE: u32 = 1400;
+const CACHE_BYTES: usize = 32 * 1024 * 1024;
+const DETAIL_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const TILE_EDGE: u32 = 512;
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+struct DetailKey {
+    page: usize,
+    region: Region,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RenderRequest {
+    Base(usize, u32),
+    Detail(DetailKey),
+}
 const SCROLL_GUTTER: f32 = 13.;
 const RENDER_SETTLE_SECONDS: f64 = 0.14;
-type RenderRequest = (usize, u32);
 const CACHE_LIMIT: usize = 5;
 const ROW_HEIGHT: f32 = 38.;
 const ROW_GAP: f32 = 6.;
@@ -82,17 +94,7 @@ fn contained_scroll_style(ui: &mut Ui) {
     ui.visuals_mut().clip_rect_margin = 0.;
 }
 fn preview_nav_button(ui: &mut Ui, next: bool, enabled: bool) -> bool {
-    let response = ui
-        .add_enabled_ui(enabled, |ui| {
-            ui.add_sized(
-                vec2(32., 32.),
-                Button::new("")
-                    .fill(CARD)
-                    .stroke(Stroke::new(1.0_f32, BORDER))
-                    .corner_radius(8),
-            )
-        })
-        .inner;
+    let response = animated_button(ui, "", vec2(32., 32.), enabled, false, false);
     let c = response.rect.center();
     let d = if next { 1. } else { -1. };
     let color = if enabled {
@@ -119,6 +121,19 @@ pub(super) struct PageEditor {
     kept: Vec<bool>,
     textures: HashMap<usize, egui::TextureHandle>,
     pending: Option<RenderRequest>,
+    detail: HashMap<DetailKey, egui::TextureHandle>,
+    detail_order: VecDeque<DetailKey>,
+    detail_failed: HashSet<DetailKey>,
+    detail_status: bool,
+    detail_warning: Option<String>,
+    #[cfg(not(windows))]
+    mock_regions: Vec<DetailKey>,
+    mode: Option<Tool>,
+    parts: Vec<usize>,
+    plan_message: String,
+    bookmark_rx: Option<Receiver<(usize, Result<Vec<usize>, String>)>>,
+    bookmark_result: Option<(usize, Result<Vec<usize>, String>)>,
+
     resolutions: HashMap<usize, u32>,
     cache_order: VecDeque<usize>,
     selected: usize,
@@ -131,7 +146,7 @@ pub(super) struct PageEditor {
     #[cfg(not(windows))]
     mock_target: u32,
     scroll_to_selected: bool,
-    failed: HashSet<RenderRequest>,
+    failed: HashSet<(usize, u32)>,
     rx: Option<Receiver<Event>>,
     requests: Option<Sender<RenderRequest>>,
     error: Option<String>,
@@ -223,13 +238,31 @@ impl PageEditor {
                 send(Event::PreviewError("Preview page count did not match the PDF engine; selection remains available by page number.".into()));
                 return;
             }
-            while let Ok((i, target)) = rq_rx.recv() {
-                if i >= n {
-                    continue;
-                }
-                let event = match renderer.render(i, target) {
-                    Ok(image) => Event::Image(i, target, image),
-                    Err(e) => Event::Failed(i, target, format!("Page {} preview: {e:#}", i + 1)),
+            while let Ok(req) = rq_rx.recv() {
+                let event = match req {
+                    RenderRequest::Base(i, target) => {
+                        if i >= n {
+                            continue;
+                        }
+                        match renderer.render(i, target) {
+                            Ok(image) => Event::Image(i, target, image),
+                            Err(e) => {
+                                Event::Failed(i, target, format!("Page {} preview: {e:#}", i + 1))
+                            }
+                        }
+                    }
+                    RenderRequest::Detail(key) => {
+                        if key.page >= n {
+                            continue;
+                        }
+                        match renderer.render_region(key.page, key.region) {
+                            Ok(image) => Event::Detail(key, image),
+                            Err(e) => Event::DetailFailed(
+                                key,
+                                format!("Detail render unavailable: {e:#}"),
+                            ),
+                        }
+                    }
                 };
                 if !send(event) {
                     return;
@@ -261,6 +294,23 @@ impl PageEditor {
                     }
                     ctx.request_repaint();
                 }
+                Event::Detail(key, im) => {
+                    self.pending = None;
+                    self.cache_detail(ctx, key, im);
+                    ctx.request_repaint();
+                }
+                Event::DetailFailed(key, msg) => {
+                    self.pending = None;
+                    // Limit repeated work when a backend rejects a region.
+                    if self.detail_failed.len() >= 512 {
+                        self.detail_failed.clear();
+                    }
+                    self.detail_failed.insert(key);
+                    if key.page == self.selected {
+                        self.detail_warning = Some(msg);
+                    }
+                    ctx.request_repaint();
+                }
                 Event::Failed(i, target, msg) => {
                     self.pending = None;
                     self.failed.insert((i, target));
@@ -280,6 +330,123 @@ impl PageEditor {
                     self.pending = None;
                 }
             }
+        }
+    }
+    fn cache_detail(&mut self, ctx: &egui::Context, key: DetailKey, im: image::RgbaImage) {
+        let size = [im.width() as usize, im.height() as usize];
+        let tex = ctx.load_texture(
+            "pdf-detail",
+            egui::ColorImage::from_rgba_unmultiplied(size, im.as_raw()),
+            egui::TextureOptions::NEAREST,
+        );
+        self.detail.insert(key, tex);
+        self.touch_detail(key);
+        while self
+            .detail
+            .values()
+            .map(|t| t.size()[0] * t.size()[1] * 4)
+            .sum::<usize>()
+            > DETAIL_CACHE_BYTES
+        {
+            if let Some(old) = self.detail_order.pop_front() {
+                self.detail.remove(&old);
+            } else {
+                break;
+            }
+        }
+    }
+    fn touch_detail(&mut self, key: DetailKey) {
+        self.detail_order.retain(|k| *k != key);
+        self.detail_order.push_back(key);
+    }
+    fn custom(&self) -> bool {
+        self.mode.unwrap_or(Tool::CustomSplit) == Tool::CustomSplit
+    }
+    pub(super) fn configure(&mut self, mode: Tool, setting: &str, ctx: &egui::Context) {
+        self.mode = Some(mode);
+        self.parts.clear();
+        self.plan_message.clear();
+        let n = self.count();
+        if n == 0 || self.custom() {
+            return;
+        }
+        let positive = || setting.trim().parse::<usize>().ok().filter(|v| *v > 0);
+        let cuts = match mode {
+            Tool::SplitEvery => {
+                positive().map(|v| (0..n).step_by(v).chain([n]).collect::<Vec<_>>())
+            }
+            Tool::SplitAfter => engine::page_range(setting, n).ok().map(|v| {
+                let mut cuts = v
+                    .into_iter()
+                    .map(|i| i + 1)
+                    .chain([0, n])
+                    .collect::<Vec<_>>();
+                cuts.sort_unstable();
+                cuts.dedup();
+                cuts
+            }),
+            Tool::SplitBookmarks => {
+                if let Some(rx) = &self.bookmark_rx {
+                    if let Ok(result) = rx.try_recv() {
+                        self.bookmark_result = Some(result);
+                        self.bookmark_rx = None;
+                    }
+                }
+                let Some(level) = positive().filter(|v| *v <= 64) else {
+                    self.plan_message = "Enter a bookmark level from 1 to 64.".into();
+                    return;
+                };
+                if let Some((_, result)) =
+                    self.bookmark_result.as_ref().filter(|(l, _)| *l == level)
+                {
+                    match result {
+                        Ok(cuts) => Some(cuts.clone()),
+                        Err(e) => {
+                            self.plan_message = e.clone();
+                            return;
+                        }
+                    }
+                } else {
+                    if self.bookmark_rx.is_none() {
+                        if let Some(path) = self.path.clone() {
+                            let (tx, rx) = mpsc::channel();
+                            self.bookmark_rx = Some(rx);
+                            let ctx = ctx.clone();
+                            thread::spawn(move || {
+                                let result = engine::bookmark_preview(&path, level)
+                                    .map_err(|e| format!("{e:#}"));
+                                let _ = tx.send((level, result));
+                                ctx.request_repaint();
+                            });
+                        }
+                    }
+                    self.plan_message = "Reading bookmark destinations…".into();
+                    return;
+                }
+            }
+            Tool::SplitSize => {
+                self.plan_message = "Part sizes are calculated when splitting.".into();
+                return;
+            }
+            _ => None,
+        };
+        if let Some(cuts) = cuts {
+            for (i, win) in cuts.windows(2).enumerate() {
+                self.parts
+                    .extend(std::iter::repeat_n(i + 1, win[1] - win[0]));
+            }
+            self.plan_message = format!("{} output parts", cuts.len() - 1);
+        } else {
+            self.plan_message = "Enter valid split settings.".into();
+        }
+    }
+    fn page_status(&self, i: usize) -> String {
+        if self.custom() {
+            if self.kept[i] { "Keep" } else { "Remove" }.into()
+        } else if let Some(part) = self.parts.get(i) {
+            format!("Part {part}")
+        } else {
+            String::new()
         }
     }
     fn cache(&mut self, i: usize, target: u32, texture: egui::TextureHandle) {
@@ -327,8 +494,8 @@ impl PageEditor {
         }
         if self.pending.is_none() && !self.failed.contains(&(i, target)) {
             if let Some(tx) = &self.requests {
-                if tx.send((i, target)).is_ok() {
-                    self.pending = Some((i, target));
+                if tx.send(RenderRequest::Base(i, target)).is_ok() {
+                    self.pending = Some(RenderRequest::Base(i, target));
                 } else {
                     self.requests = None;
                     self.preview_error = Some(
@@ -346,6 +513,7 @@ impl PageEditor {
             self.scroll_grab = [None; 2];
             self.settle_until = 0.;
             self.preview_error = None;
+            self.detail_warning = None;
         }
     }
     #[cfg(test)]
@@ -362,7 +530,11 @@ impl PageEditor {
     }
     fn page_row(&mut self, ui: &mut Ui, i: usize, busy: bool) {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::hover());
-        let check = Rect::from_min_max(r.min, pos2(r.left() + 36., r.bottom()));
+        let custom = self.custom();
+        let check = Rect::from_min_max(
+            r.min,
+            pos2(r.left() + if custom { 36. } else { 8. }, r.bottom()),
+        );
         let label = Rect::from_min_max(pos2(check.right(), r.top()), r.max);
         let hit = ui.interact(label, ui.id().with(("preview-page", i)), Sense::click());
         if hit.clicked() {
@@ -374,77 +546,91 @@ impl PageEditor {
         let mut toggle = ui.interact(
             check,
             ui.id().with(("keep-page", i)),
-            if busy { Sense::hover() } else { Sense::click() },
+            if busy || !custom {
+                Sense::hover()
+            } else {
+                Sense::click()
+            },
         );
-        if toggle.clicked() && !busy {
+        if toggle.clicked() && !busy && custom {
             self.kept[i] = !self.kept[i];
             toggle.mark_changed();
             ui.ctx().request_repaint();
         }
         let kept = self.kept[i];
-        toggle.widget_info(|| {
-            egui::WidgetInfo::selected(
-                egui::WidgetType::Checkbox,
-                !busy,
-                kept,
-                format!("Keep page {}", i + 1),
-            )
-        });
+        if custom {
+            toggle.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::Checkbox,
+                    !busy,
+                    kept,
+                    format!("Keep page {}", i + 1),
+                )
+            });
+        }
         let active = i == self.selected;
         let p = ui.painter_at(r);
-        p.rect(
-            r,
-            8.,
-            if active {
-                ACCENT_LIGHT
-            } else if hit.hovered() || toggle.hovered() {
-                BG
-            } else if i % 2 == 0 {
-                Color32::from_rgb(249, 251, 252)
-            } else {
-                CARD
-            },
-            Stroke::new(1.0_f32, if active { ACCENT } else { BORDER }),
-            StrokeKind::Inside,
-        );
-        let square = Rect::from_center_size(check.center(), vec2(17., 17.));
-        let checkbox_fill = if kept {
-            if busy {
-                Color32::from_rgb(135, 172, 168)
-            } else {
-                ACCENT
-            }
+        let h = motion(ui, &hit, true).max(press_motion(ui, &hit, true));
+        let t =
+            motion(ui, &toggle, custom && !busy).max(press_motion(ui, &toggle, custom && !busy));
+        let a = ui
+            .ctx()
+            .animate_bool_with_time(ui.id().with(("page-selected", i)), active, 0.13);
+        let bg = if i % 2 == 0 {
+            Color32::from_rgb(249, 251, 252)
         } else {
             CARD
         };
-        let checkbox_border = if kept {
-            checkbox_fill
-        } else if toggle.hovered() {
-            ACCENT
-        } else {
-            Color32::from_rgb(168, 184, 188)
-        };
         p.rect(
-            square,
-            4.,
-            checkbox_fill,
-            Stroke::new(1.0_f32, checkbox_border),
+            r,
+            8.,
+            blend(blend(bg, BG, h.max(t)), ACCENT_LIGHT, a),
+            Stroke::new(1_f32, blend(BORDER, ACCENT, a.max(h * 0.6))),
             StrokeKind::Inside,
         );
-        if kept {
-            let c = square.center();
-            p.add(egui::Shape::line(
-                vec![c + vec2(-4., 0.), c + vec2(-1., 3.), c + vec2(5., -4.)],
-                Stroke::new(1.8_f32, Color32::WHITE),
-            ));
-        }
-        if toggle.has_focus() {
-            p.rect_stroke(
-                square.expand(2.),
-                5.,
-                Stroke::new(1.0_f32, ACCENT),
+        if custom {
+            let square = Rect::from_center_size(check.center(), vec2(17., 17.));
+            let checked_anim =
+                ui.ctx()
+                    .animate_bool_with_time(ui.id().with(("page-checked", i)), kept, 0.14);
+            let checkbox_fill = if kept {
+                if busy {
+                    Color32::from_rgb(135, 172, 168)
+                } else {
+                    ACCENT
+                }
+            } else {
+                CARD
+            };
+            let checkbox_border = if kept {
+                checkbox_fill
+            } else if toggle.hovered() {
+                ACCENT
+            } else {
+                Color32::from_rgb(168, 184, 188)
+            };
+            p.rect(
+                square,
+                4.,
+                blend(CARD, checkbox_fill, checked_anim),
+                Stroke::new(1.0_f32, checkbox_border),
                 StrokeKind::Inside,
             );
+            if checked_anim > 0.01 {
+                let c = square.center();
+                p.add(egui::Shape::line(
+                    vec![c + vec2(-4., 0.), c + vec2(-1., 3.), c + vec2(5., -4.)],
+                    Stroke::new(1.8_f32, Color32::WHITE.gamma_multiply(checked_anim)),
+                ));
+            }
+            if toggle.has_focus() {
+                p.rect_stroke(
+                    square.expand(2.),
+                    5.,
+                    Stroke::new(1.0_f32, ACCENT),
+                    StrokeKind::Inside,
+                );
+            }
         }
         p.text(
             label.left_center() + vec2(3., 0.),
@@ -456,15 +642,17 @@ impl PageEditor {
         p.text(
             r.right_center() - vec2(10., 0.),
             Align2::RIGHT_CENTER,
-            if kept { "Keep" } else { "Remove" },
+            self.page_status(i),
             FontId::proportional(12.),
-            if kept { ACCENT } else { DANGER },
+            if !custom || kept { ACCENT } else { DANGER },
         );
-        toggle.on_hover_text(if kept {
-            "Remove this page from the output"
-        } else {
-            "Keep this page in the output"
-        });
+        if custom {
+            toggle.on_hover_text(if kept {
+                "Remove this page from the output"
+            } else {
+                "Keep this page in the output"
+            });
+        }
         hit.on_hover_text("Preview this page");
     }
     fn page_list(&mut self, ui: &mut Ui, busy: bool) {
@@ -474,38 +662,47 @@ impl PageEditor {
                 caption(ui, format!("{} total", self.count()));
             });
         });
-        let keep = self.kept_count();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{keep} kept")).strong().color(ACCENT));
-            ui.label(
-                RichText::new(format!("{} removed", self.count() - keep))
-                    .color(MUTED)
-                    .size(13.),
-            );
-        });
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.;
-            ui.spacing_mut().button_padding = vec2(4., 4.);
-            ui.style_mut()
-                .text_styles
-                .insert(egui::TextStyle::Button, FontId::proportional(13.));
-            let available = ui.available_width() - 10.;
-            let enabled = !busy && self.count() > 0;
-            for (label, action, fraction) in [
-                ("Keep all", 0, 0.32),
-                ("Remove all", 1, 0.40),
-                ("Invert", 2, 0.28),
-            ] {
-                if secondary(ui, label, vec2(available * fraction, 32.), enabled) {
-                    match action {
-                        0 => self.kept.fill(true),
-                        1 => self.kept.fill(false),
-                        _ => self.kept.iter_mut().for_each(|v| *v = !*v),
+        if self.custom() {
+            let keep = self.kept_count();
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("{keep} kept")).strong().color(ACCENT));
+                ui.label(
+                    RichText::new(format!("{} removed", self.count() - keep))
+                        .color(MUTED)
+                        .size(13.),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.;
+                ui.spacing_mut().button_padding = vec2(4., 4.);
+                ui.style_mut()
+                    .text_styles
+                    .insert(egui::TextStyle::Button, FontId::proportional(13.));
+                let available = ui.available_width() - 10.;
+                let enabled = !busy && self.count() > 0;
+                for (label, action, fraction) in [
+                    ("Keep all", 0, 0.32),
+                    ("Remove all", 1, 0.40),
+                    ("Invert", 2, 0.28),
+                ] {
+                    if secondary(ui, label, vec2(available * fraction, 32.), enabled) {
+                        match action {
+                            0 => self.kept.fill(true),
+                            1 => self.kept.fill(false),
+                            _ => self.kept.iter_mut().for_each(|v| *v = !*v),
+                        }
+                        ui.ctx().request_repaint();
                     }
-                    ui.ctx().request_repaint();
                 }
-            }
-        });
+            });
+        } else {
+            ui.label(
+                RichText::new(&self.plan_message)
+                    .size(12.5)
+                    .color(ACCENT)
+                    .strong(),
+            );
+        }
         ui.separator();
         if self.kept.is_empty() {
             caption(
@@ -519,9 +716,13 @@ impl PageEditor {
             return;
         }
         ui.label(
-            RichText::new("Check to keep. Click to preview.")
-                .size(12.)
-                .color(MUTED),
+            RichText::new(if self.custom() {
+                "Check to keep. Click to preview."
+            } else {
+                "Click any page to preview."
+            })
+            .size(12.)
+            .color(MUTED),
         );
         let (rect, _) =
             ui.allocate_exact_size(ui.available_size().max(vec2(1., 1.)), Sense::hover());
@@ -583,7 +784,7 @@ impl PageEditor {
                 caption(ui, "Page preview");
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                egui::ComboBox::from_id_salt("page-preview-zoom")
+                let combo = egui::ComboBox::from_id_salt("page-preview-zoom")
                     .selected_text(self.zoom.label())
                     .width(101.)
                     .show_ui(ui, |ui| {
@@ -601,12 +802,16 @@ impl PageEditor {
                             Zoom::Free(6.),
                             Zoom::Free(8.),
                         ] {
-                            ui.selectable_value(&mut self.zoom, z, z.label());
+                            if animated_choice(ui, self.zoom == z, &z.label()) {
+                                self.zoom = z;
+                            }
                         }
                     });
+                animated_outline(ui, &combo.response);
             });
         });
         if previous_zoom != self.zoom {
+            self.detail_warning = None;
             self.pan = Vec2::ZERO;
             self.scroll_grab = [None; 2];
             self.settle_until = ui.input(|i| i.time) + RENDER_SETTLE_SECONDS;
@@ -618,13 +823,23 @@ impl PageEditor {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.;
                 let (dot, _) = ui.allocate_exact_size(vec2(8., 12.), Sense::hover());
-                let color = if kept { ACCENT } else { DANGER };
+                let color = if !self.custom() || kept {
+                    ACCENT
+                } else {
+                    DANGER
+                };
                 ui.painter().circle_filled(dot.center(), 3.5, color);
                 ui.label(
-                    RichText::new(if kept {
-                        "Included in output"
+                    RichText::new(if self.custom() {
+                        if kept {
+                            "Included in output".to_string()
+                        } else {
+                            "Excluded from output".to_string()
+                        }
+                    } else if let Some(p) = self.parts.get(self.selected) {
+                        format!("Output part {p}")
                     } else {
-                        "Excluded from output"
+                        "Source page".to_string()
                     })
                     .size(12.)
                     .color(color),
@@ -632,15 +847,23 @@ impl PageEditor {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new(
-                            if self.pending.is_some() && self.textures.contains_key(&self.selected)
+                            if (self.pending.is_some() || self.detail_status)
+                                && self.textures.contains_key(&self.selected)
                             {
                                 "Sharpening preview…"
+                            } else if self.detail_warning.is_some() {
+                                "Detail fallback active"
                             } else {
                                 "Ctrl + wheel to zoom"
                             },
                         )
                         .size(12.)
                         .color(MUTED),
+                    )
+                    .on_hover_text(
+                        self.detail_warning
+                            .as_deref()
+                            .unwrap_or("Hold Ctrl and scroll over the page to zoom"),
                     );
                 });
             });
@@ -719,6 +942,7 @@ impl PageEditor {
                 let relative = layout.paper_size.x / ViewLayout::width_basis(viewport);
                 let next = (relative * zoom_delta).clamp(MIN_ZOOM, MAX_ZOOM);
                 self.zoom = Zoom::Free(next);
+                self.detail_warning = None;
                 layout = ViewLayout::new(viewport, source, self.zoom);
                 self.pan = layout.anchor(old, pointer);
                 self.scroll_grab = [None; 2];
@@ -760,7 +984,7 @@ impl PageEditor {
                 self.scroll_grab[axis] = None;
             }
         }
-        let target = render_target(layout.paper_size, dpi, texture_limit);
+        let target = BASE_EDGE.min(texture_limit.max(1) as u32);
         #[cfg(not(windows))]
         {
             self.mock_target = target;
@@ -796,7 +1020,35 @@ impl PageEditor {
         {
             self.painted_page = Some(paper);
         }
-        paint_page(&child.painter().with_clip_rect(layout.view), paper, texture);
+        let painter = child.painter().with_clip_rect(layout.view);
+        paint_page(&painter, paper, texture);
+        let keys = visible_regions(paper, layout.view, dpi, texture_limit, self.selected);
+        #[cfg(not(windows))]
+        {
+            self.mock_regions = keys.clone();
+        }
+        self.detail_status = false;
+        for key in keys.iter().copied() {
+            if let Some(tex) = self.detail.get(&key) {
+                let r = region_rect(paper, key.region, dpi);
+                painter.image(
+                    tex.id(),
+                    r,
+                    Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+                    Color32::WHITE,
+                );
+                self.touch_detail(key);
+            } else if !self.detail_failed.contains(&key) {
+                self.detail_status = self.requests.is_some();
+                if settled && self.pending.is_none() {
+                    if let Some(tx) = &self.requests {
+                        if tx.send(RenderRequest::Detail(key)).is_ok() {
+                            self.pending = Some(RenderRequest::Detail(key));
+                        }
+                    }
+                }
+            }
+        }
     }
     pub fn show(&mut self, ui: &mut Ui, busy: bool, height: f32) {
         let before = ui.available_height();
@@ -827,6 +1079,17 @@ impl PageEditor {
         self.preview(&mut preview);
         let mut list = fixed_child(ui, list_rect.shrink(PANE_INSET), "page-list-pane");
         self.page_list(&mut list, busy);
+    }
+    #[cfg(not(windows))]
+    pub(super) fn mock_render_detail(
+        &mut self,
+        r: &paperflow::preview_pdf::Renderer,
+        ctx: &egui::Context,
+    ) -> Result<()> {
+        for key in self.mock_regions.clone() {
+            self.cache_detail(ctx, key, r.render_region(key.page, key.region)?);
+        }
+        Ok(())
     }
     #[cfg(not(windows))]
     pub(super) fn mock_render_target(&self) -> u32 {
@@ -1001,30 +1264,78 @@ fn scroll_bar(
     ui.painter().rect_filled(
         thumb,
         4.,
-        if response.hovered() || response.dragged() {
-            ACCENT
-        } else {
-            Color32::from_rgb(143, 161, 168)
-        },
+        blend(
+            Color32::from_rgb(143, 161, 168),
+            ACCENT,
+            motion(ui, &response, true),
+        ),
     );
     offset
 }
 fn resolution_is_close(current: u32, desired: u32) -> bool {
     current >= desired && current <= desired.saturating_add(64) || current.abs_diff(desired) <= 24
 }
-// Supersample the actual physical pixel resolution by 1.5x in both axes.
-// A small cache tolerance avoids re-rendering for single-pixel rounding
-// changes. Bound by the device's maximum texture, edge and pixel budgets.
-fn render_target(paper: Vec2, dpi: f32, texture_limit: usize) -> u32 {
-    let long = paper.x.max(paper.y).max(1.);
-    let short = paper.x.min(paper.y).max(1.);
-    let area_cap = (MAX_PREVIEW_PIXELS * long / short).sqrt().floor();
-    let cap = area_cap
-        .min(MAX_PREVIEW_EDGE as f32)
-        .min(texture_limit.max(1) as f32);
-    let previous_target = (long * dpi).round().max(192.);
-    let desired = (previous_target * PREVIEW_RENDER_SCALE).round();
-    desired.min(cap).max(1.) as u32
+// Tile coordinates are integers in the snapped physical-pixel page grid.
+fn visible_regions(
+    paper: Rect,
+    viewport: Rect,
+    dpi: f32,
+    limit: usize,
+    page: usize,
+) -> Vec<DetailKey> {
+    let visible = paper.intersect(viewport);
+    if !visible.is_positive() || dpi <= 0. {
+        return vec![];
+    }
+    let full = [
+        (paper.width() * dpi).round().max(1.) as u32,
+        (paper.height() * dpi).round().max(1.) as u32,
+    ];
+    let tile = TILE_EDGE.min(limit.max(1) as u32);
+    let min = (visible.min - paper.min) * dpi;
+    let max = (visible.max - paper.min) * dpi;
+    let mut keys = Vec::new();
+    let x0 = (min.x.floor().max(0.) as u32 / tile) * tile;
+    let y0 = (min.y.floor().max(0.) as u32 / tile) * tile;
+    for y in (y0..(max.y.ceil() as u32).min(full[1])).step_by(tile as usize) {
+        for x in (x0..(max.x.ceil() as u32).min(full[0])).step_by(tile as usize) {
+            keys.push(DetailKey {
+                page,
+                region: Region {
+                    full,
+                    origin: [x, y],
+                    size: [tile.min(full[0] - x), tile.min(full[1] - y)],
+                },
+            });
+        }
+    }
+    // Center tile first, so the area being viewed sharpens first.
+    let center = (visible.center() - paper.min) * dpi;
+    keys.sort_by_key(|key| {
+        let r = key.region;
+        ((vec2(
+            r.origin[0] as f32 + r.size[0] as f32 / 2.,
+            r.origin[1] as f32 + r.size[1] as f32 / 2.,
+        ) - center)
+            .length_sq()) as u64
+    });
+    let mut bytes = 0usize;
+    keys.retain(|k| {
+        let n = k.region.size[0] as usize * k.region.size[1] as usize * 4;
+        if bytes + n > DETAIL_CACHE_BYTES {
+            false
+        } else {
+            bytes += n;
+            true
+        }
+    });
+    keys
+}
+fn region_rect(paper: Rect, r: Region, dpi: f32) -> Rect {
+    Rect::from_min_size(
+        paper.min + vec2(r.origin[0] as f32, r.origin[1] as f32) / dpi,
+        vec2(r.size[0] as f32, r.size[1] as f32) / dpi,
+    )
 }
 fn snap_to_pixels(rect: Rect, dpi: f32) -> Rect {
     let snap = |p: egui::Pos2| pos2((p.x * dpi).round() / dpi, (p.y * dpi).round() / dpi);
@@ -1077,86 +1388,38 @@ mod tests {
             editor.select(i, true);
             editor.request(i, 768, true);
         }
-        assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec![(0, 768)]);
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            vec![RenderRequest::Base(0, 768)]
+        );
         editor.pending = None;
         editor.request(editor.selected, 1536, true);
-        assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec![(6, 1536)]);
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            vec![RenderRequest::Base(6, 1536)]
+        );
         assert_eq!(editor.kept_count(), 56);
     }
     #[test]
-    fn adaptive_resolution_uses_screen_pixels_and_bounded_cache() {
-        assert_eq!(preview_texture_options().mipmap_mode, None);
-        let fit = render_target(vec2(400., 600.), 1., 8192);
-        let hidpi = render_target(vec2(400., 600.), 1.5, 8192);
-        let zoomed = render_target(vec2(1200., 1800.), 1., 8192);
-        assert_eq!(fit, 900);
-        assert_eq!(hidpi, 1350);
-        assert_eq!(zoomed, 2700);
-        assert!((5999..=6000).contains(&render_target(vec2(8000., 8000.), 2., 8192)));
-        assert_eq!(render_target(vec2(8000., 8000.), 2., 2048), 2048);
-        let ctx = egui::Context::default();
-        let mut editor = PageEditor::default();
-        editor.kept = vec![true; 2];
-        let texture = ctx.load_texture(
-            "fit",
-            egui::ColorImage::new([2, 3], Color32::WHITE),
-            preview_texture_options(),
-        );
-        editor.cache(0, fit, texture);
-        let (tx, rx) = mpsc::channel();
-        editor.requests = Some(tx);
-        editor.request(0, zoomed, false);
-        assert!(rx.try_recv().is_err(), "wait until zoom settles");
-        editor.request(0, zoomed, true);
-        assert_eq!(rx.try_recv().unwrap(), (0, zoomed));
-        assert!(
-            editor.textures.contains_key(&0),
-            "old preview remains visible during rerender"
-        );
-        editor.pending = None;
-        let texture = ctx.load_texture(
-            "zoomed",
-            egui::ColorImage::new([2, 3], Color32::WHITE),
-            preview_texture_options(),
-        );
-        editor.cache(0, zoomed, texture);
-        editor.request(0, fit, true);
-        assert_eq!(rx.try_recv().unwrap(), (0, fit), "rerender on zoom out too");
-    }
-    #[test]
-    fn supersampling_scales_every_zoom_and_dpi_by_one_and_a_half() {
-        let viewport = Rect::from_min_size(pos2(0., 0.), vec2(620., 460.));
-        for source in [vec2(595., 842.), vec2(842., 595.)] {
-            for zoom in [
-                Zoom::FitPage,
-                Zoom::FitWidth,
-                Zoom::Free(0.1),
-                Zoom::Free(0.5),
-                Zoom::Free(1.25),
-                Zoom::Free(2.),
-                Zoom::Free(4.),
-                Zoom::Free(8.),
-            ] {
-                let layout = ViewLayout::new(viewport, source, zoom);
-                for dpi in [1., 1.25, 1.5, 2.] {
-                    let long = layout.paper_size.x.max(layout.paper_size.y).max(1.);
-                    let short = layout.paper_size.x.min(layout.paper_size.y).max(1.);
-                    let old_limit = (16_000_000. * long / short).sqrt().floor().min(8192.);
-                    let old_target = (long * dpi).round().max(192.).min(old_limit) as u32;
-                    let expected = (old_target as f32 * 1.5).round() as u32;
-                    let actual = render_target(layout.paper_size, dpi, 16_384);
-                    assert!(
-                        actual.abs_diff(expected) <= 2,
-                        "zoom {}: old {old_target}, new {actual}, expected {expected}",
-                        zoom.label()
-                    );
-                    assert!(actual <= MAX_PREVIEW_EDGE);
-                    assert!((actual as f32).powi(2) * short / long <= MAX_PREVIEW_PIXELS + 2.);
-                    assert!(render_target(layout.paper_size, dpi, 2048) <= 2048);
+    fn details_are_pixel_aligned_and_bounded_at_very_high_zoom() {
+        let view = Rect::from_min_size(pos2(20., 30.), vec2(720., 500.));
+        for dpi in [1., 1.25, 1.5, 2., 3.] {
+            for factor in [0.1, 0.5, 1., 2., 4., 8.] {
+                let layout = ViewLayout::new(view, vec2(595., 842.), Zoom::Free(factor));
+                let paper =
+                    snap_to_pixels(layout.paper_rect(layout.clamp_pan(vec2(400., 600.))), dpi);
+                let keys = visible_regions(paper, view, dpi, 8192, 0);
+                assert!(!keys.is_empty());
+                for key in keys {
+                    key.region.validate().unwrap();
+                    assert!(key.region.size.iter().all(|&n| n <= TILE_EDGE));
+                    let r = region_rect(paper, key.region, dpi);
+                    assert!(r.intersects(view));
+                    assert!(((r.min.x * dpi).round() - r.min.x * dpi).abs() < 0.01);
+                    assert!(((r.height() * dpi).round() - r.height() * dpi).abs() < 0.01);
                 }
             }
         }
-        assert_eq!(render_target(vec2(20_000., 1000.), 2., 16_384), 12_288);
     }
     #[test]
     fn cursor_anchor_preserves_document_point_without_edge_clamping() {
@@ -1171,6 +1434,23 @@ mod tests {
         let b = new.paper_rect(new.anchor(a, pointer));
         let uv_after = (pointer - b.min) / b.size();
         assert!((uv_before - uv_after).length() < 0.0001);
+    }
+    #[test]
+    fn split_modes_show_groups_without_changing_custom_selection() {
+        let ctx = egui::Context::default();
+        let mut e = PageEditor::default();
+        e.kept = vec![true, false, true, true, true, true, true];
+        e.configure(Tool::SplitEvery, "3", &ctx);
+        assert_eq!(e.parts, vec![1, 1, 1, 2, 2, 2, 3]);
+        assert_eq!(e.page_status(1), "Part 1");
+        e.configure(Tool::SplitAfter, "5,2,2", &ctx);
+        assert_eq!(e.parts, vec![1, 1, 2, 2, 2, 3, 3]);
+        e.configure(Tool::SplitAfter, "99", &ctx);
+        assert!(e.parts.is_empty());
+        e.configure(Tool::SplitSize, "10", &ctx);
+        assert!(e.plan_message.contains("when splitting"));
+        e.configure(Tool::CustomSplit, "", &ctx);
+        assert_eq!(e.expression().unwrap(), "1,3-7");
     }
     #[test]
     fn selection_ranges_follow_visible_keep_flags() {

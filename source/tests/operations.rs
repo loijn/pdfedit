@@ -110,3 +110,93 @@ fn natural_filename_order() {
         ]
     );
 }
+
+#[test]
+fn bookmark_preview_uses_same_cuts_as_split() {
+    let temp = tempdir().unwrap();
+    let a = temp.path().join("a.pdf");
+    let b = temp.path().join("b.pdf");
+    fixture(&a, 3);
+    fixture(&b, 2);
+    let merged = temp.path().join("merge.pdf");
+    run(
+        Job {
+            files: vec![a, b],
+            output: merged.clone(),
+            operation: Operation::Merge {
+                file_bookmarks: true,
+                table_of_contents: false,
+                preserve_metadata: true,
+            },
+        },
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(
+        paperflow::engine::bookmark_preview(&merged, 1).unwrap(),
+        vec![0, 3, 5]
+    );
+    let out = temp.path().join("parts");
+    std::fs::create_dir(&out).unwrap();
+    let report = run(
+        Job {
+            files: vec![merged],
+            output: out,
+            operation: Operation::SplitBookmarks { level: 1 },
+        },
+        |_| {},
+    )
+    .unwrap();
+    assert_eq!(
+        report
+            .files
+            .iter()
+            .map(|p| Document::load(p).unwrap().get_pages().len())
+            .collect::<Vec<_>>(),
+        vec![3, 2]
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn high_zoom_crop_is_sharp_and_matches_the_full_render() {
+    use paperflow::preview_pdf::{resolve_detail, Region, Renderer, DETAIL_SAMPLES};
+    let temp = tempdir().unwrap();
+    let path = temp.path().join("detail.pdf");
+    fixture(&path, 1);
+    let renderer = Renderer::open(&path).unwrap();
+    let region = Region {
+        full: [600, 600],
+        origin: [0, 0],
+        size: [600, 600],
+    };
+    let full = resolve_detail(
+        renderer.render(0, 600 * DETAIL_SAMPLES).unwrap(),
+        region,
+        region,
+        DETAIL_SAMPLES,
+    )
+    .unwrap();
+    let crop = Region {
+        full: [600, 600],
+        origin: [90, 70],
+        size: [260, 280],
+    };
+    let detail = renderer.render_region(0, crop).unwrap();
+    let expected = image::imageops::crop_imm(&full, 90, 70, 260, 280).to_image();
+    let mean = detail
+        .as_raw()
+        .iter()
+        .zip(expected.as_raw())
+        .map(|(&a, &b)| a.abs_diff(b) as u64)
+        .sum::<u64>() as f64
+        / detail.as_raw().len() as f64;
+    assert!(mean < 1.0, "crop differs from the full page: {mean}");
+    let far = Region {
+        full: [12000, 12000],
+        origin: [420, 9000],
+        size: [512, 512],
+    };
+    let im = renderer.render_region(0, far).unwrap();
+    assert_eq!(im.dimensions(), (512, 512));
+}

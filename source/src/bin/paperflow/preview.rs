@@ -135,7 +135,22 @@ fn screenshot(path: &Path, mut app: Paperflow, width: u32, height: u32) -> Resul
             let target = app.editor.mock_render_target();
             app.editor
                 .set_mock_first(&path, r.count()?, r.render(0, target)?, &ctx);
-            pending_textures = Some(initial.textures_delta);
+            let second = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        pos2(0., 0.),
+                        vec2(width as f32, height as f32),
+                    )),
+                    max_texture_side: Some(8192),
+                    time: Some(0.017),
+                    ..Default::default()
+                },
+                |c| app.render(c),
+            );
+            app.editor.mock_render_detail(&r, &ctx)?;
+            let mut delta = initial.textures_delta;
+            delta.append(second.textures_delta);
+            pending_textures = Some(delta);
         }
     }
     let mut textures = HashMap::new();
@@ -149,7 +164,7 @@ fn screenshot(path: &Path, mut app: Paperflow, width: u32, height: u32) -> Resul
                 pos2(0., 0.),
                 vec2(width as f32, height as f32),
             )),
-            time: Some((i + 1) as f64 / 60.0),
+            time: Some((i + 3) as f64 / 60.0),
             max_texture_side: Some(8192),
             ..Default::default()
         };
@@ -173,14 +188,29 @@ pub(super) fn main() -> Result<()> {
     }
     let mut app = Paperflow::new();
     let mode = args.get(2).map(String::as_str).unwrap_or("merge");
-    if mode == "editor" {
-        app.select_tool(Tool::CustomSplit);
+    if matches!(mode, "editor" | "every" | "after" | "bookmarks" | "size") {
+        app.select_tool(match mode {
+            "every" => Tool::SplitEvery,
+            "after" => Tool::SplitAfter,
+            "bookmarks" => Tool::SplitBookmarks,
+            "size" => Tool::SplitSize,
+            _ => Tool::CustomSplit,
+        });
+        if mode == "every" {
+            app.first = "3".into();
+        }
+
         let path = PathBuf::from(args.get(5).context("Editor preview requires a PDF path")?);
         app.add_paths([path]);
         if let Some(zoom) = args.get(6) {
             app.editor.mock_zoom(zoom);
         }
-        app.output = r"C:\Documents\Selected pages.pdf".into();
+        app.output = if app.tool.split() {
+            r"C:\Documents\PDF parts"
+        } else {
+            r"C:\Documents\Selected pages.pdf"
+        }
+        .into();
     } else if mode == "images" {
         app.select_tool(Tool::ImagesPdf);
         app.files = vec![

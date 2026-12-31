@@ -1,5 +1,12 @@
-# Paperflow 0.6.0 — native Rust PDF, image and XML workbench
+# Paperflow 0.7.0 — native Rust PDF, image and XML workbench
 An independent Windows PDF, image and XML utility written in Rust, with a graphical app and optional command-line program. It does not use PDFsam's code, copy its interface, or require Java.
+
+## What's new in 0.7.0 — high-detail previews and animated controls
+- The preview now starts with a modest whole-page bitmap, then independently renders only the visible areas directly from the original PDF. Detail tiles are at most 512 physical pixels per edge, with a two-pixel bleed to avoid seams. Native Windows renders each tile at 3× the physical resolution per axis, resolves it with 3×3 area sampling, and displays it on the aligned physical-pixel grid without additional texture filtering. If 3× fails, it retries at 2× and then 1×. No giant zoom-level page bitmap is needed.
+- A 32 MiB whole-page cache and 64 MiB detail tile cache replace the previous 192 MiB whole-page cache. Renders run one at a time on a background worker; the base stays visible while sharper detail arrives. These are texture budgets, not process RAM guarantees. On extremely large displays, only a bounded number of central detail tiles are requested. On a renderer failure, the base remains available. Raster scans cannot gain missing source detail.
+- **All five Split modes** share the large clipped preview, page navigation, Ctrl+wheel zoom, and right-hand list. Every N pages and After pages show output part numbers; By bookmarks uses the same bookmark boundaries as the processing engine. By file size previews source pages; exact part boundaries depend on serialization and are calculated during the split. Only Custom split has keep/remove checkboxes. A single selected source PDF is shared within the Split section.
+- Shared hover, press, and selection transitions apply to action buttons, sidebar navigation, row controls, checkboxes, choice chips, zoom navigation and dropdown controls. The original teal/slate design is retained. Both executables embed a seven-size Windows icon resource, and the GUI window uses the same artwork.
+- Preview changes do not alter the saved PDF objects. Existing tools, output options, and faster image conversion remain available; no OCR.
 
 ## What's new in 0.6.0 — higher-resolution PDF previews
 - Custom split renders each preview at **1.5× the width and height** of the v0.5.5 target resolution at the same zoom and display DPI, providing up to 2.25× as many pixels. The page stays the same size on screen, with no mipmap filtering.
@@ -118,13 +125,14 @@ The Windows renderer and additional installed image codecs were cross-compiled, 
 ```
 
 ## Build from source
-Install stable Rust with Cargo and Windows MSVC C++ build tools. From the source folder:
+Install stable Rust with Cargo and Windows MSVC C++ build tools including the Windows SDK. Open the x64 Native Tools Command Prompt (so rc.exe is available), then from the source folder:
 ```
 cargo build --release --locked --bins
 ```
-For GNU use a matching MinGW toolchain and cargo build --release --locked --target x86_64-pc-windows-gnu --bins.
+For GNU use a matching MinGW toolchain with windres on PATH (or set WINDRES to the resource compiler path) and cargo build --release --locked --target x86_64-pc-windows-gnu --bins.
 
 ## Validation
+- v0.7.0: 17 Rust tests passed, including cropped-render alignment at high zoom, shared split grouping, clipping, cursor anchoring, and bookmark boundaries. All five independent Python regression suites also passed. Both PE files contain seven RT_ICON images and an RT_GROUP_ICON resource. Windows runtime testing remains outstanding.
 - Direct image-path tests check PNG predictor pixels, standard/progressive/grayscale JPEGs, all eight EXIF orientation matrices, metadata stripping, alpha and palette fallback, invalid inputs, and non-overwrite. A 56-row image-queue interaction test verifies ordering/removal and that the complete queue is passed to the backend. Synthetic workbench benchmarks compare the prior and current release on the same 56 JPEGs.
 - Independent image conversion tests: JPEG, PNG, BMP, TIFF, ICO, PPM and TGA, pixel colors, alpha compositing, EXIF rotation, A4/image-size page dimensions, natural ordering, invalid input and non-overwrite. The selected-page regression test checks original selectable text and rendered page equality. GUI tests exercise page selection, queue reordering, navigation and XML queue independence.
 - XML tests independently parse the merged file and check numerical order, UTF-8/BOM/UTF-16, namespaces, unchanged source root strings and invoice values, CDATA, signature warning, filename escaping, optional filename wrappers, malformed XML/DTD refusal, no-clobber and atomic failure. The GUI test verifies independent PDF/XML queues and correct XML operation selection.

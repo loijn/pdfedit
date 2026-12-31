@@ -69,6 +69,64 @@ impl PdfRenderer {
         page.Close()?;
         Ok(result)
     }
+    pub fn render_region(
+        &self,
+        index: usize,
+        region: crate::preview_pdf::Region,
+    ) -> Result<image::RgbaImage> {
+        region.validate()?;
+        let mut last = None;
+        // If a driver or unusually complex page rejects 3x sampling,
+        // retry at 2x then at the actual display resolution, not a blurry upscale.
+        for samples in (1..=crate::preview_pdf::DETAIL_SAMPLES).rev() {
+            match self.render_region_samples(index, region, samples) {
+                Ok(im) => return Ok(im),
+                Err(e) => last = Some(e),
+            }
+        }
+        Err(last.context("No supported detail sampling mode")?)
+    }
+    fn render_region_samples(
+        &self,
+        index: usize,
+        region: crate::preview_pdf::Region,
+        samples: u32,
+    ) -> Result<image::RgbaImage> {
+        use crate::preview_pdf::resolve_detail;
+        let p = region.padded();
+        let page = self.doc.GetPage(index.try_into()?)?;
+        let size = page.Size()?;
+        ensure!(
+            size.Width.is_finite()
+                && size.Height.is_finite()
+                && size.Width > 0.
+                && size.Height > 0.,
+            "Invalid PDF dimensions"
+        );
+        // SourceRect is in native page DIPs, destination dimensions in pixels.
+        let sx = size.Width / p.full[0] as f32;
+        let sy = size.Height / p.full[1] as f32;
+        let opts = PdfPageRenderOptions::new()?;
+        let x = p.origin[0] as f32 * sx;
+        let y = p.origin[1] as f32 * sy;
+        opts.SetSourceRect(windows::Foundation::Rect {
+            X: x,
+            Y: y,
+            Width: (p.size[0] as f32 * sx).min(size.Width - x),
+            Height: (p.size[1] as f32 * sy).min(size.Height - y),
+        })?;
+        opts.SetDestinationWidth(p.size[0] * samples)?;
+        opts.SetDestinationHeight(p.size[1] * samples)?;
+        opts.SetBitmapEncoderId(BitmapEncoder::PngEncoderId()?)?;
+        // Keep a white background and preserve the native renderer's antialiasing.
+        let stream = InMemoryRandomAccessStream::new()?;
+        page.RenderWithOptionsToStreamAsync(&stream, &opts)?.get()?;
+        stream.Seek(0)?;
+        let decoder = BitmapDecoder::CreateAsync(&stream)?.get()?;
+        let im = rgba(&decoder)?;
+        page.Close()?;
+        resolve_detail(im, region, p, samples)
+    }
 }
 fn rgba(decoder: &BitmapDecoder) -> Result<image::RgbaImage> {
     let w = decoder.OrientedPixelWidth()?;

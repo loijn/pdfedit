@@ -2,8 +2,8 @@
 
 use anyhow::{anyhow, Context, Result};
 use egui::{
-    pos2, vec2, Align, Align2, Button, Color32, FontId, Frame, Layout, Margin, Rect, RichText,
-    ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2,
+    pos2, vec2, Align, Align2, Color32, FontId, Frame, Layout, Margin, Rect, RichText, ScrollArea,
+    Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2,
 };
 use paperflow::engine::{self, Job, Operation, Report};
 #[path = "paperflow/page_editor.rs"]
@@ -239,7 +239,7 @@ impl Tool {
         self == Self::ImagesPdf
     }
     fn editor(self) -> bool {
-        self == Self::CustomSplit
+        self == Self::CustomSplit || self.split()
     }
     fn slot(self) -> usize {
         if self.xml() {
@@ -409,40 +409,171 @@ fn caption(ui: &mut Ui, s: impl Into<String>) {
 fn heading(ui: &mut Ui, s: &str) {
     ui.label(RichText::new(s).strong().size(17.0).color(INK));
 }
-fn primary(ui: &mut Ui, text: &str, size: Vec2, enabled: bool) -> bool {
+// All app-owned controls share short, non-layout-changing hover and press motion.
+fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0., 1.);
+    let a = a.to_array();
+    let b = b.to_array();
+    let c = std::array::from_fn::<_, 4, _>(|i| {
+        (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round() as u8
+    });
+    Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])
+}
+fn motion(ui: &Ui, r: &egui::Response, enabled: bool) -> f32 {
+    ui.ctx().animate_bool_with_time(
+        r.id.with("hover-motion"),
+        enabled && (r.hovered() || r.has_focus()),
+        0.13,
+    )
+}
+fn press_motion(ui: &Ui, r: &egui::Response, enabled: bool) -> f32 {
+    ui.ctx().animate_bool_with_time(
+        r.id.with("press-motion"),
+        enabled && r.is_pointer_button_down_on(),
+        0.08,
+    )
+}
+fn animated_outline(ui: &Ui, r: &egui::Response) {
+    let a = motion(ui, r, r.enabled());
+    if a > 0.01 {
+        ui.painter().rect_stroke(
+            r.rect,
+            7.,
+            Stroke::new(1_f32, blend(BORDER, ACCENT, a)),
+            StrokeKind::Inside,
+        );
+    }
+}
+fn animated_button(
+    ui: &mut Ui,
+    text: &str,
+    size: Vec2,
+    enabled: bool,
+    primary: bool,
+    selected: bool,
+) -> egui::Response {
     ui.add_enabled_ui(enabled, |ui| {
-        ui.visuals_mut().widgets.inactive.bg_fill = ACCENT;
-        ui.visuals_mut().widgets.inactive.weak_bg_fill = ACCENT;
-        ui.visuals_mut().widgets.hovered.bg_fill = Color32::from_rgb(6, 99, 91);
-        ui.visuals_mut().widgets.hovered.weak_bg_fill = Color32::from_rgb(6, 99, 91);
-        ui.add_sized(
-            size,
-            Button::new(RichText::new(text).strong().color(Color32::WHITE))
-                .fill(ACCENT)
-                .stroke(Stroke::NONE)
-                .corner_radius(8),
-        )
-        .clicked()
+        let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+        let enabled = r.enabled();
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, text));
+        let hover = motion(ui, &r, enabled);
+        let press = press_motion(ui, &r, enabled);
+        let selected =
+            ui.ctx()
+                .animate_bool_with_time(r.id.with("selected-motion"), selected, 0.14);
+        let base = if primary {
+            ACCENT
+        } else {
+            blend(CARD, ACCENT_LIGHT, selected)
+        };
+        let hot = if primary {
+            Color32::from_rgb(6, 99, 91)
+        } else {
+            ACCENT_LIGHT
+        };
+        let down = if primary {
+            Color32::from_rgb(5, 81, 74)
+        } else {
+            Color32::from_rgb(205, 237, 225)
+        };
+        let fill = if enabled {
+            blend(blend(base, hot, hover), down, press)
+        } else {
+            blend(base, BG, 0.56)
+        };
+        let border = if primary {
+            Stroke::NONE
+        } else {
+            Stroke::new(1_f32, blend(BORDER, ACCENT, hover.max(selected).max(press)))
+        };
+        let drawn = rect.shrink(press * 0.65);
+        ui.painter()
+            .rect(drawn, 8., fill, border, StrokeKind::Inside);
+        if !text.is_empty() {
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let fg = if primary {
+                Color32::WHITE
+            } else if enabled {
+                INK
+            } else {
+                MUTED
+            };
+            ui.painter().with_clip_rect(rect).text(
+                rect.center() + vec2(0., press * 0.8),
+                Align2::CENTER_CENTER,
+                text,
+                font,
+                fg,
+            );
+        }
+        r
     })
     .inner
+}
+fn primary(ui: &mut Ui, text: &str, size: Vec2, enabled: bool) -> bool {
+    animated_button(ui, text, size, enabled, true, false).clicked()
 }
 fn secondary(ui: &mut Ui, text: &str, size: Vec2, enabled: bool) -> bool {
-    ui.add_enabled_ui(enabled, |ui| {
-        ui.add_sized(
-            size,
-            Button::new(RichText::new(text).color(INK))
-                .fill(CARD)
-                .stroke(Stroke::new(1.0_f32, BORDER))
-                .corner_radius(8),
-        )
-        .clicked()
-    })
-    .inner
+    animated_button(ui, text, size, enabled, false, false).clicked()
+}
+fn animated_choice(ui: &mut Ui, selected: bool, text: &str) -> bool {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let width = ui.painter().layout_no_wrap(text.into(), font, INK).size().x
+        + 2. * ui.spacing().button_padding.x;
+    animated_button(
+        ui,
+        text,
+        vec2(width.max(38.), ui.spacing().interact_size.y),
+        true,
+        false,
+        selected,
+    )
+    .clicked()
+}
+fn animated_check(ui: &mut Ui, value: &mut bool, text: &str) -> egui::Response {
+    let height = ui.spacing().interact_size.y.max(23.);
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let galley = ui.painter().layout_no_wrap(text.into(), font, INK);
+    let (rect, mut r) = ui.allocate_exact_size(
+        vec2((galley.size().x + 27.).min(ui.available_width()), height),
+        Sense::click(),
+    );
+    if r.clicked() {
+        *value = !*value;
+        r.mark_changed();
+    }
+    r.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, r.enabled(), *value, text)
+    });
+    let hover = motion(ui, &r, r.enabled());
+    let press = press_motion(ui, &r, r.enabled());
+    let a = ui
+        .ctx()
+        .animate_bool_with_time(r.id.with("check-motion"), *value, 0.13);
+    let c = rect.left_center() + vec2(9., 0.);
+    let square = Rect::from_center_size(c, vec2(16. - press, 16. - press));
+    ui.painter().rect(
+        square,
+        4.,
+        blend(CARD, ACCENT, a),
+        Stroke::new(1_f32, blend(BORDER, ACCENT, a.max(hover))),
+        StrokeKind::Inside,
+    );
+    if a > 0.01 {
+        ui.painter().add(egui::Shape::line(
+            vec![c + vec2(-4., 0.), c + vec2(-1., 3.), c + vec2(5., -4.)],
+            Stroke::new(1.8_f32, Color32::WHITE.gamma_multiply(a)),
+        ));
+    }
+    ui.painter().with_clip_rect(rect).galley(
+        pos2(rect.left() + 25., rect.center().y - galley.size().y / 2.),
+        galley,
+        INK,
+    );
+    r
 }
 fn small_icon_button(ui: &mut Ui, direction: i32, enabled: bool, tooltip: &str) -> bool {
-    let r = ui
-        .add_enabled(enabled, Button::new("").min_size(vec2(27., 28.)).fill(CARD))
-        .on_hover_text(tooltip);
+    let r = animated_button(ui, "", vec2(27., 28.), enabled, false, false).on_hover_text(tooltip);
     let c = r.rect.center();
     let color = if enabled {
         INK
@@ -1014,21 +1145,22 @@ impl Paperflow {
         let (r, response) =
             ui.allocate_exact_size(vec2(ui.available_width(), 31.0), Sense::click());
         let selected = self.tool == t;
-        let color = if selected {
-            MINT
-        } else if response.hovered() {
-            Color32::WHITE
-        } else {
-            NAV_MUTED
-        };
-        if selected || response.hovered() {
-            ui.painter().rect_filled(r, 7, NAV_ACTIVE);
-        }
-        if selected {
+        let hover = motion(ui, &response, !self.busy());
+        let press = press_motion(ui, &response, !self.busy());
+        let active =
+            ui.ctx()
+                .animate_bool_with_time(response.id.with("nav-selected"), selected, 0.15);
+        let color = blend(blend(NAV_MUTED, Color32::WHITE, hover), MINT, active);
+        ui.painter().rect_filled(
+            r.shrink(press * 0.5),
+            7,
+            blend(NAV, NAV_ACTIVE, hover.max(active).max(press)),
+        );
+        if active > 0.01 {
             ui.painter().rect_filled(
-                Rect::from_min_size(r.min + vec2(0.0, 5.0), vec2(3.0, 21.0)),
+                Rect::from_center_size(pos2(r.left() + 1.5, r.center().y), vec2(3., 21. * active)),
                 2,
-                MINT,
+                MINT.gamma_multiply(active),
             );
         }
         glyph(ui.painter(), r.left_center() + vec2(17.0, 0.0), t, color);
@@ -1102,7 +1234,11 @@ impl Paperflow {
                     ui.add_space(6.0);
                 }
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                    ui.label(RichText::new("v0.6.0").size(12.0).color(NAV_MUTED));
+                    ui.label(
+                        RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                            .size(12.0)
+                            .color(NAV_MUTED),
+                    );
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(9., 10.), Sense::hover());
                         ui.painter().circle_filled(r.center(), 3.5, MINT);
@@ -1155,7 +1291,7 @@ impl Paperflow {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let ready = !self.busy()
                             && self.tool.count_valid(self.files.len())
-                            && (!self.tool.editor() || self.editor.kept_count() > 0)
+                            && (self.tool != Tool::CustomSplit || self.editor.kept_count() > 0)
                             && !self.output.trim().is_empty();
                         if primary(
                             ui,
@@ -1220,19 +1356,13 @@ impl Paperflow {
             if self.files.is_empty() {
                 let (r, response) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 196.0), Sense::click());
-                let color = if hover_drop || response.hovered() {
-                    ACCENT_LIGHT
-                } else {
-                    Color32::from_rgb(248, 250, 251)
-                };
-                let stroke = Stroke::new(
-                    1.2_f32,
-                    if hover_drop || response.hovered() {
-                        ACCENT
-                    } else {
-                        BORDER
-                    },
+                let a = ui.ctx().animate_bool_with_time(
+                    response.id.with("drop-hover"),
+                    hover_drop || response.hovered(),
+                    0.15,
                 );
+                let color = blend(Color32::from_rgb(248, 250, 251), ACCENT_LIGHT, a);
+                let stroke = Stroke::new(1.2_f32, blend(BORDER, ACCENT, a));
                 ui.painter().rect_filled(r, 10, color);
                 // Deliberately dashed outline for a real drop target.
                 for (a, b) in [
@@ -1425,25 +1555,25 @@ impl Paperflow {
                 if !info.second.is_empty(){
                     ui.label(RichText::new(info.second).strong().size(13.0));
                     if self.tool==Tool::Rotate{
-                        ui.horizontal(|ui|{for a in ["90","180","270"]{let checked=self.second==a;if ui.selectable_label(checked,format!("{a}°")).clicked(){self.second=a.into();}}});
+                        ui.horizontal(|ui|{for a in ["90","180","270"]{let checked=self.second==a;if animated_choice(ui,checked,&format!("{a}°")){self.second=a.into();}}});
                     }else{ui.add_sized(vec2(ui.available_width(),33.0),TextEdit::singleline(&mut self.second).margin(Margin::symmetric(8,6)));}
                     ui.add_space(7.0);
                 }
                 if self.tool.images(){
                     ui.label(RichText::new("Page size").strong());
                     ui.horizontal(|ui|{
-                        ui.selectable_value(&mut self.image_size,paperflow::images::PageSize::A4,"A4");
-                        ui.selectable_value(&mut self.image_size,paperflow::images::PageSize::Image,"Image size");
+                        if animated_choice(ui,self.image_size==paperflow::images::PageSize::A4,"A4"){self.image_size=paperflow::images::PageSize::A4;}
+                        if animated_choice(ui,self.image_size==paperflow::images::PageSize::Image,"Image size"){self.image_size=paperflow::images::PageSize::Image;}
                     });
-                    if ui.checkbox(&mut self.image_auto_sort,"Sort filenames naturally").changed() && self.image_auto_sort {self.sort_files();}
+                    if animated_check(ui,&mut self.image_auto_sort,"Sort filenames naturally").changed() && self.image_auto_sort {self.sort_files();}
                 } else if self.tool.xml(){
-                    ui.checkbox(&mut self.xml_filenames,"Include source filenames");
-                    if ui.checkbox(&mut self.xml_auto_sort,"Sort filenames naturally").changed() && self.xml_auto_sort {self.sort_files();}
-                }else if !info.option.is_empty(){ui.checkbox(&mut self.option,info.option);}
+                    animated_check(ui,&mut self.xml_filenames,"Include source filenames");
+                    if animated_check(ui,&mut self.xml_auto_sort,"Sort filenames naturally").changed() && self.xml_auto_sort {self.sort_files();}
+                }else if !info.option.is_empty(){animated_check(ui,&mut self.option,info.option);}
                 if self.tool==Tool::Merge{
-                    ui.checkbox(&mut self.toc,"Add table of contents");
-                    ui.checkbox(&mut self.preserve_metadata,"Keep metadata & attachments");
-                    if ui.checkbox(&mut self.auto_sort,"Sort filenames naturally").changed() && self.auto_sort {self.sort_files();}
+                    animated_check(ui,&mut self.toc,"Add table of contents");
+                    animated_check(ui,&mut self.preserve_metadata,"Keep metadata & attachments");
+                    if animated_check(ui,&mut self.auto_sort,"Sort filenames naturally").changed() && self.auto_sort {self.sort_files();}
                 }
             });
             if self.tool==Tool::Merge{
@@ -1580,7 +1710,12 @@ impl Paperflow {
     }
     fn editor_workspace(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Custom split").strong().size(31.).color(INK));
+            ui.label(
+                RichText::new(self.tool.info().heading)
+                    .strong()
+                    .size(31.)
+                    .color(INK),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if primary(
                     ui,
@@ -1614,10 +1749,45 @@ impl Paperflow {
         self.editor
             .sync(self.files.first().map(|f| f.path.as_path()), ctx);
         self.editor.poll(ctx);
+        if self.tool.split() {
+            let info = self.tool.info();
+            Frame::new()
+                .fill(CARD)
+                .stroke(Stroke::new(1_f32, BORDER))
+                .corner_radius(10)
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(info.first).strong().size(13.));
+                        ui.add_enabled_ui(!self.busy(), |ui| {
+                            ui.add_sized(
+                                vec2(115., 30.),
+                                TextEdit::singleline(&mut self.first)
+                                    .margin(Margin::symmetric(8, 5)),
+                            );
+                        });
+                        ui.add(
+                            egui::Label::new(RichText::new(info.first_hint).size(12.).color(MUTED))
+                                .truncate(),
+                        )
+                        .on_hover_text(info.first_hint);
+                    });
+                });
+        }
+        self.editor.configure(self.tool, &self.first, ctx);
         let height = (ui.available_height() - 44. - ui.spacing().item_spacing.y).max(1.);
         self.editor.show(ui, self.phase == Phase::Running, height);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Save as").size(13.).color(MUTED));
+            ui.label(
+                RichText::new(if self.tool.split() {
+                    "Save to"
+                } else {
+                    "Save as"
+                })
+                .size(13.)
+                .color(MUTED),
+            );
             let avail = ui.available_width();
             ui.add_enabled_ui(!self.busy() && !self.files.is_empty(), |ui| {
                 ui.add_sized(
@@ -1627,7 +1797,11 @@ impl Paperflow {
                     ),
                     TextEdit::singleline(&mut self.output)
                         .margin(Margin::symmetric(8, 6))
-                        .hint_text("Choose a new output PDF"),
+                        .hint_text(if self.tool.split() {
+                            "Choose an output folder"
+                        } else {
+                            "Choose a new output PDF"
+                        }),
                 );
                 if secondary(ui, "Browse…", vec2(100., 34.), true) {
                     self.output_dialog();
@@ -1729,36 +1903,17 @@ impl eframe::App for Paperflow {
 
 #[cfg(windows)]
 fn app_icon() -> egui::IconData {
-    let n = 64usize;
-    let mut rgba = vec![0u8; n * n * 4];
-    for y in 0..n {
-        for x in 0..n {
-            let cx = x as f32 - 31.5;
-            let cy = y as f32 - 31.5;
-            let dx = (cx.abs() - 21.).max(0.);
-            let dy = (cy.abs() - 21.).max(0.);
-            if dx * dx + dy * dy > 100. {
-                continue;
-            }
-            let mut color = [8, 119, 108, 255];
-            // Mint sheet silhouette, folded upper corner, and two written lines.
-            let outline = ((x == 22 || x == 42) && (17..=47).contains(&y))
-                || ((y == 17 || y == 47) && (22..=42).contains(&x));
-            let folded = (x >= 34 && x <= 42 && y >= 17 && y <= 25 && x - 34 == y - 17)
-                || (x == 34 && (17..=25).contains(&y))
-                || (y == 25 && (34..=42).contains(&x));
-            if outline || folded || ((y == 33 || y == 39) && (27..=37).contains(&x)) {
-                color = [120, 239, 194, 255];
-            }
-            rgba[(y * n + x) * 4..(y * n + x) * 4 + 4].copy_from_slice(&color);
-        }
-    }
+    let im = image::load_from_memory(include_bytes!("../../assets/paperflow-icon.png"))
+        .expect("embedded icon")
+        .to_rgba8();
+    let (width, height) = im.dimensions();
     egui::IconData {
-        rgba,
-        width: n as u32,
-        height: n as u32,
+        rgba: im.into_raw(),
+        width,
+        height,
     }
 }
+
 #[cfg(windows)]
 fn main() {
     let options = eframe::NativeOptions {

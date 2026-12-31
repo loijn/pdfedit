@@ -405,7 +405,7 @@ impl<'a> Assembler<'a> {
             dictionary! {"EmbeddedFiles"=>dictionary!{"Names"=>Object::Array(names)}},
         );
         catalog.set("AF", Object::Array(associated));
-        let mut info = dictionary! {"Producer"=>Object::string_literal("Paperflow 0.6.0"),"Title"=>Object::string_literal("Merged PDF")};
+        let mut info = dictionary! {"Producer"=>Object::string_literal("Paperflow 0.7.0"),"Title"=>Object::string_literal("Merged PDF")};
         for key in [b"Author".as_slice(), b"Subject", b"Keywords"] {
             let values = sources
                 .iter()
@@ -803,6 +803,11 @@ fn outline_pages(src: &Source, level: usize) -> Result<Vec<usize>> {
     cuts.sort_unstable();
     cuts.dedup();
     Ok(cuts)
+}
+
+/// Same boundary calculation as the split engine, for read-only preview labels.
+pub fn bookmark_preview(path: &Path, level: usize) -> Result<Vec<usize>> {
+    outline_pages(&load(path)?, level)
 }
 
 fn filename(p: &Path) -> String {
