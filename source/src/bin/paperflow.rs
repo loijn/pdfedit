@@ -18,18 +18,128 @@ use std::{
 
 // A restrained, high-contrast document workspace. The application has its own
 // design and does not use the PDFsam interface or assets.
-const BG: Color32 = Color32::from_rgb(242, 246, 247);
-const CARD: Color32 = Color32::WHITE;
-const INK: Color32 = Color32::from_rgb(24, 44, 53);
-const MUTED: Color32 = Color32::from_rgb(93, 113, 123);
-const BORDER: Color32 = Color32::from_rgb(219, 229, 232);
-const NAV: Color32 = Color32::from_rgb(22, 43, 53);
-const NAV_MUTED: Color32 = Color32::from_rgb(171, 194, 200);
-const NAV_ACTIVE: Color32 = Color32::from_rgb(38, 66, 75);
-const ACCENT: Color32 = Color32::from_rgb(8, 119, 108);
-const ACCENT_LIGHT: Color32 = Color32::from_rgb(225, 245, 238);
-const MINT: Color32 = Color32::from_rgb(120, 239, 194);
-const DANGER: Color32 = Color32::from_rgb(157, 49, 56);
+// Theme is scoped to the UI thread. PDF textures remain unmodified (white paper).
+thread_local! { static NIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+fn tone(light: Color32, dark: Color32) -> Color32 {
+    NIGHT.with(|v| if v.get() { dark } else { light })
+}
+fn set_night(v: bool) {
+    NIGHT.with(|c| c.set(v));
+}
+fn bg() -> Color32 {
+    tone(
+        Color32::from_rgb(242, 246, 247),
+        Color32::from_rgb(19, 28, 34),
+    )
+}
+fn card_color() -> Color32 {
+    tone(Color32::WHITE, Color32::from_rgb(29, 40, 48))
+}
+fn ink() -> Color32 {
+    tone(
+        Color32::from_rgb(24, 44, 53),
+        Color32::from_rgb(233, 241, 244),
+    )
+}
+fn muted() -> Color32 {
+    tone(
+        Color32::from_rgb(93, 113, 123),
+        Color32::from_rgb(164, 184, 194),
+    )
+}
+fn border() -> Color32 {
+    tone(
+        Color32::from_rgb(219, 229, 232),
+        Color32::from_rgb(54, 72, 81),
+    )
+}
+fn nav() -> Color32 {
+    tone(Color32::from_rgb(22, 43, 53), Color32::from_rgb(13, 23, 29))
+}
+fn nav_muted() -> Color32 {
+    tone(
+        Color32::from_rgb(171, 194, 200),
+        Color32::from_rgb(161, 186, 196),
+    )
+}
+fn nav_active() -> Color32 {
+    tone(Color32::from_rgb(38, 66, 75), Color32::from_rgb(35, 58, 65))
+}
+fn accent() -> Color32 {
+    tone(
+        Color32::from_rgb(8, 119, 108),
+        Color32::from_rgb(108, 221, 190),
+    )
+}
+fn accent_light() -> Color32 {
+    tone(
+        Color32::from_rgb(225, 245, 238),
+        Color32::from_rgb(33, 68, 66),
+    )
+}
+fn primary_fill() -> Color32 {
+    tone(
+        Color32::from_rgb(8, 119, 108),
+        Color32::from_rgb(16, 116, 105),
+    )
+}
+fn mint() -> Color32 {
+    Color32::from_rgb(120, 239, 194)
+}
+fn danger() -> Color32 {
+    tone(
+        Color32::from_rgb(157, 49, 56),
+        Color32::from_rgb(255, 145, 149),
+    )
+}
+fn input_bg() -> Color32 {
+    tone(
+        Color32::from_rgb(248, 250, 251),
+        Color32::from_rgb(24, 35, 42),
+    )
+}
+fn stripe() -> Color32 {
+    tone(
+        Color32::from_rgb(249, 251, 252),
+        Color32::from_rgb(32, 45, 53),
+    )
+}
+fn disabled_ink() -> Color32 {
+    tone(
+        Color32::from_rgb(168, 184, 188),
+        Color32::from_rgb(91, 114, 123),
+    )
+}
+fn warning_ink() -> Color32 {
+    tone(
+        Color32::from_rgb(128, 78, 22),
+        Color32::from_rgb(255, 201, 138),
+    )
+}
+fn warning_bg() -> Color32 {
+    tone(
+        Color32::from_rgb(255, 246, 231),
+        Color32::from_rgb(66, 48, 30),
+    )
+}
+fn warning_border() -> Color32 {
+    tone(
+        Color32::from_rgb(231, 195, 154),
+        Color32::from_rgb(143, 104, 62),
+    )
+}
+fn scroll_track() -> Color32 {
+    tone(
+        Color32::from_rgb(218, 228, 232),
+        Color32::from_rgb(39, 53, 61),
+    )
+}
+fn scroll_thumb() -> Color32 {
+    tone(
+        Color32::from_rgb(143, 161, 168),
+        Color32::from_rgb(99, 123, 132),
+    )
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tool {
@@ -387,27 +497,46 @@ fn style(ctx: &egui::Context) {
         .or_default()
         .push("paperflow-unicode".into());
     ctx.set_fonts(fonts);
+    apply_theme(ctx, false);
+}
+fn apply_theme(ctx: &egui::Context, dark: bool) {
+    set_night(dark);
+    ctx.set_theme(if dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    });
     let mut s = (*ctx.style()).clone();
-    s.visuals = egui::Visuals::light();
-    s.visuals.override_text_color = Some(INK);
-    s.visuals.panel_fill = BG;
-    s.visuals.window_fill = CARD;
-    s.visuals.extreme_bg_color = Color32::from_rgb(248, 250, 251);
-    s.visuals.faint_bg_color = BG;
-    s.visuals.selection.bg_fill = ACCENT_LIGHT;
-    s.visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
-    s.visuals.widgets.inactive.bg_fill = Color32::from_rgb(248, 250, 251);
-    s.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(248, 250, 251);
-    s.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
-    s.visuals.widgets.hovered.bg_fill = ACCENT_LIGHT;
-    s.visuals.widgets.hovered.weak_bg_fill = ACCENT_LIGHT;
-    s.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(137, 195, 185));
-    s.visuals.widgets.active.bg_fill = ACCENT_LIGHT;
-    s.visuals.widgets.active.weak_bg_fill = ACCENT_LIGHT;
-    s.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-    s.visuals.widgets.open.bg_fill = CARD;
-    s.visuals.widgets.open.weak_bg_fill = CARD;
-    s.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, MUTED);
+    s.visuals = if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    s.visuals.override_text_color = Some(ink());
+    s.visuals.panel_fill = bg();
+    s.visuals.window_fill = card_color();
+    s.visuals.extreme_bg_color = input_bg();
+    s.visuals.faint_bg_color = bg();
+    s.visuals.selection.bg_fill = accent_light();
+    s.visuals.selection.stroke = Stroke::new(1.0_f32, accent());
+    s.visuals.widgets.inactive.bg_fill = input_bg();
+    s.visuals.widgets.inactive.weak_bg_fill = input_bg();
+    s.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, border());
+    s.visuals.widgets.hovered.bg_fill = accent_light();
+    s.visuals.widgets.hovered.weak_bg_fill = accent_light();
+    s.visuals.widgets.hovered.bg_stroke = Stroke::new(
+        1.0_f32,
+        tone(
+            Color32::from_rgb(137, 195, 185),
+            Color32::from_rgb(92, 154, 144),
+        ),
+    );
+    s.visuals.widgets.active.bg_fill = accent_light();
+    s.visuals.widgets.active.weak_bg_fill = accent_light();
+    s.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, accent());
+    s.visuals.widgets.open.bg_fill = card_color();
+    s.visuals.widgets.open.weak_bg_fill = card_color();
+    s.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, muted());
     for w in [
         &mut s.visuals.widgets.inactive,
         &mut s.visuals.widgets.hovered,
@@ -415,7 +544,7 @@ fn style(ctx: &egui::Context) {
         &mut s.visuals.widgets.open,
     ] {
         w.corner_radius = egui::CornerRadius::same(7);
-        w.fg_stroke = Stroke::new(1.0_f32, INK);
+        w.fg_stroke = Stroke::new(1.0_f32, ink());
     }
     s.spacing.item_spacing = vec2(9.0, 9.0);
     s.spacing.interact_size = vec2(38.0, 34.0);
@@ -428,18 +557,33 @@ fn style(ctx: &egui::Context) {
         .insert(egui::TextStyle::Small, FontId::proportional(12.0));
     ctx.set_style(s);
 }
+fn compression_warning(ui: &mut Ui, message: &str, high: bool) {
+    Frame::new()
+        .fill(warning_bg())
+        .stroke(Stroke::new(1_f32, warning_border()))
+        .corner_radius(8)
+        .inner_margin(Margin::same(8))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(message)
+                    .color(if high { danger() } else { warning_ink() })
+                    .size(12.5)
+                    .strong(),
+            );
+        });
+}
 fn card() -> Frame {
     Frame::new()
-        .fill(CARD)
-        .stroke(Stroke::new(1.0_f32, BORDER))
+        .fill(card_color())
+        .stroke(Stroke::new(1.0_f32, border()))
         .corner_radius(12)
         .inner_margin(Margin::same(18))
 }
 fn caption(ui: &mut Ui, s: impl Into<String>) {
-    ui.label(RichText::new(s.into()).color(MUTED).size(13.0));
+    ui.label(RichText::new(s.into()).color(muted()).size(13.0));
 }
 fn heading(ui: &mut Ui, s: &str) {
-    ui.label(RichText::new(s).strong().size(17.0).color(INK));
+    ui.label(RichText::new(s).strong().size(17.0).color(ink()));
 }
 // All app-owned controls share short, non-layout-changing hover and press motion.
 fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -471,7 +615,7 @@ fn animated_outline(ui: &Ui, r: &egui::Response) {
         ui.painter().rect_stroke(
             r.rect,
             7.,
-            Stroke::new(1_f32, blend(BORDER, ACCENT, a)),
+            Stroke::new(1_f32, blend(border(), accent(), a)),
             StrokeKind::Inside,
         );
     }
@@ -494,29 +638,38 @@ fn animated_button(
             ui.ctx()
                 .animate_bool_with_time(r.id.with("selected-motion"), selected, 0.14);
         let base = if primary {
-            ACCENT
+            primary_fill()
         } else {
-            blend(CARD, ACCENT_LIGHT, selected)
+            blend(card_color(), accent_light(), selected)
         };
         let hot = if primary {
-            Color32::from_rgb(6, 99, 91)
+            tone(
+                Color32::from_rgb(6, 99, 91),
+                Color32::from_rgb(20, 135, 120),
+            )
         } else {
-            ACCENT_LIGHT
+            accent_light()
         };
         let down = if primary {
-            Color32::from_rgb(5, 81, 74)
+            tone(Color32::from_rgb(5, 81, 74), Color32::from_rgb(11, 96, 88))
         } else {
-            Color32::from_rgb(205, 237, 225)
+            tone(
+                Color32::from_rgb(205, 237, 225),
+                Color32::from_rgb(40, 84, 79),
+            )
         };
         let fill = if enabled {
             blend(blend(base, hot, hover), down, press)
         } else {
-            blend(base, BG, 0.56)
+            blend(base, bg(), 0.56)
         };
         let border = if primary {
             Stroke::NONE
         } else {
-            Stroke::new(1_f32, blend(BORDER, ACCENT, hover.max(selected).max(press)))
+            Stroke::new(
+                1_f32,
+                blend(border(), accent(), hover.max(selected).max(press)),
+            )
         };
         let drawn = rect.shrink(press * 0.65);
         ui.painter()
@@ -526,9 +679,9 @@ fn animated_button(
             let fg = if primary {
                 Color32::WHITE
             } else if enabled {
-                INK
+                ink()
             } else {
-                MUTED
+                muted()
             };
             ui.painter().with_clip_rect(rect).text(
                 rect.center() + vec2(0., press * 0.8),
@@ -550,7 +703,11 @@ fn secondary(ui: &mut Ui, text: &str, size: Vec2, enabled: bool) -> bool {
 }
 fn animated_choice(ui: &mut Ui, selected: bool, text: &str) -> bool {
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let width = ui.painter().layout_no_wrap(text.into(), font, INK).size().x
+    let width = ui
+        .painter()
+        .layout_no_wrap(text.into(), font, ink())
+        .size()
+        .x
         + 2. * ui.spacing().button_padding.x;
     animated_button(
         ui,
@@ -565,7 +722,7 @@ fn animated_choice(ui: &mut Ui, selected: bool, text: &str) -> bool {
 fn animated_check(ui: &mut Ui, value: &mut bool, text: &str) -> egui::Response {
     let height = ui.spacing().interact_size.y.max(23.);
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let galley = ui.painter().layout_no_wrap(text.into(), font, INK);
+    let galley = ui.painter().layout_no_wrap(text.into(), font, ink());
     let (rect, mut r) = ui.allocate_exact_size(
         vec2((galley.size().x + 27.).min(ui.available_width()), height),
         Sense::click(),
@@ -587,8 +744,8 @@ fn animated_check(ui: &mut Ui, value: &mut bool, text: &str) -> egui::Response {
     ui.painter().rect(
         square,
         4.,
-        blend(CARD, ACCENT, a),
-        Stroke::new(1_f32, blend(BORDER, ACCENT, a.max(hover))),
+        blend(card_color(), primary_fill(), a),
+        Stroke::new(1_f32, blend(border(), accent(), a.max(hover))),
         StrokeKind::Inside,
     );
     if a > 0.01 {
@@ -600,18 +757,14 @@ fn animated_check(ui: &mut Ui, value: &mut bool, text: &str) -> egui::Response {
     ui.painter().with_clip_rect(rect).galley(
         pos2(rect.left() + 25., rect.center().y - galley.size().y / 2.),
         galley,
-        INK,
+        ink(),
     );
     r
 }
 fn small_icon_button(ui: &mut Ui, direction: i32, enabled: bool, tooltip: &str) -> bool {
     let r = animated_button(ui, "", vec2(27., 28.), enabled, false, false).on_hover_text(tooltip);
     let c = r.rect.center();
-    let color = if enabled {
-        INK
-    } else {
-        Color32::from_rgb(168, 184, 188)
-    };
+    let color = if enabled { ink() } else { disabled_ink() };
     let stroke = Stroke::new(1.5_f32, color);
     if direction == 0 {
         ui.painter()
@@ -767,6 +920,8 @@ enum Phase {
     Error,
 }
 struct Paperflow {
+    dark: bool,
+    pdf_compression: u8,
     tool: Tool,
     files: Vec<FileEntry>,
     saved_queues: [Vec<FileEntry>; 6],
@@ -798,6 +953,8 @@ impl Paperflow {
     fn new() -> Self {
         let t = Tool::Merge.info();
         Self {
+            dark: false,
+            pdf_compression: 0,
             tool: Tool::Merge,
             files: Vec::new(),
             saved_queues: std::array::from_fn(|_| Vec::new()),
@@ -841,6 +998,7 @@ impl Paperflow {
         self.tool = t;
         if t.compression() {
             self.compression_lossy = false;
+            self.pdf_compression = 0;
         }
         self.first = i.first_default.into();
         self.second = i.second_default.into();
@@ -880,8 +1038,12 @@ impl Paperflow {
         }
     }
     fn sort_files(&mut self) {
-        self.files
-            .sort_by(|a, b| engine::natural_cmp(&a.name(), &b.name()));
+        self.files.sort_by(|a, b| {
+            engine::natural_cmp(
+                &a.path.file_name().unwrap_or_default().to_string_lossy(),
+                &b.path.file_name().unwrap_or_default().to_string_lossy(),
+            )
+        });
     }
     fn add_paths(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
         if self.busy() {
@@ -993,7 +1155,13 @@ impl Paperflow {
         );
     }
     fn compression_mode(&self) -> paperflow::compress::Mode {
-        if self.compression_lossy {
+        if self.tool == Tool::CompressPdf {
+            match self.pdf_compression {
+                1 => paperflow::compress::Mode::Quality(80),
+                2 => paperflow::compress::Mode::Quality(45),
+                _ => paperflow::compress::Mode::Lossless,
+            }
+        } else if self.compression_lossy {
             paperflow::compress::Mode::Quality(self.compression_quality)
         } else {
             paperflow::compress::Mode::Lossless
@@ -1158,7 +1326,10 @@ impl Paperflow {
                             "Done: {summary} · {} file(s) unchanged · {:.3}s",
                             stats.unchanged, secs
                         ));
-                        summary
+                        if stats.input_bytes==stats.output_bytes{
+                            self.logs.push("No smaller result was available for these settings. See per-file reasons above.".into());
+                            format!("{} · no reduction possible",human_size(stats.input_bytes))
+                        }else{summary}
                     });
                     if compression_summary.is_some() {
                         // The per-file results and total savings are already logged.
@@ -1237,17 +1408,17 @@ impl Paperflow {
         let active =
             ui.ctx()
                 .animate_bool_with_time(response.id.with("nav-selected"), selected, 0.15);
-        let color = blend(blend(NAV_MUTED, Color32::WHITE, hover), MINT, active);
+        let color = blend(blend(nav_muted(), Color32::WHITE, hover), mint(), active);
         ui.painter().rect_filled(
             r.shrink(press * 0.5),
             7,
-            blend(NAV, NAV_ACTIVE, hover.max(active).max(press)),
+            blend(nav(), nav_active(), hover.max(active).max(press)),
         );
         if active > 0.01 {
             ui.painter().rect_filled(
                 Rect::from_center_size(pos2(r.left() + 1.5, r.center().y), vec2(3., 21. * active)),
                 2,
-                MINT.gamma_multiply(active),
+                mint().gamma_multiply(active),
             );
         }
         glyph(ui.painter(), r.left_center() + vec2(17.0, 0.0), t, color);
@@ -1268,7 +1439,7 @@ impl Paperflow {
             .resizable(false)
             .frame(
                 Frame::new()
-                    .fill(NAV)
+                    .fill(nav())
                     .inner_margin(Margin::symmetric(14, 20)),
             )
             .show(ctx, |ui| {
@@ -1278,7 +1449,7 @@ impl Paperflow {
                 }
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(36., 36.), Sense::hover());
-                    document_icon(ui.painter(), r, ACCENT, MINT);
+                    document_icon(ui.painter(), r, primary_fill(), mint());
                     ui.label(
                         RichText::new("Paperflow")
                             .size(23.0)
@@ -1314,7 +1485,7 @@ impl Paperflow {
                     ),
                 ] {
                     ui.add_space(if compact { 2.0 } else { 4.0 });
-                    ui.label(RichText::new(group).size(11.5).strong().color(NAV_MUTED));
+                    ui.label(RichText::new(group).size(11.5).strong().color(nav_muted()));
                     ui.add_space(3.0);
                     ui.scope(|ui| {
                         ui.spacing_mut().item_spacing.y = 3.0;
@@ -1328,24 +1499,66 @@ impl Paperflow {
                     ui.label(
                         RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
                             .size(12.0)
-                            .color(NAV_MUTED),
+                            .color(nav_muted()),
                     );
                     ui.horizontal(|ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(9., 10.), Sense::hover());
-                        ui.painter().circle_filled(r.center(), 3.5, MINT);
+                        ui.painter().circle_filled(r.center(), 3.5, mint());
                         ui.label(
                             RichText::new("Local processing")
                                 .size(12.0)
-                                .color(NAV_MUTED),
+                                .color(nav_muted()),
                         );
                     });
+                    let (r, response) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
+                    let hot = motion(ui, &response, true).max(press_motion(ui, &response, true));
+                    ui.painter().rect_filled(
+                        r,
+                        7.,
+                        blend(nav_active(), accent_light(), hot * 0.55),
+                    );
+                    let c = r.left_center() + vec2(15., 0.);
+                    if self.dark {
+                        ui.painter()
+                            .circle_stroke(c, 4.0, Stroke::new(1.4_f32, mint()));
+                        for i in 0..8 {
+                            let a = i as f32 * std::f32::consts::TAU / 8.;
+                            let d = vec2(a.cos(), a.sin());
+                            ui.painter().line_segment(
+                                [c + d * 6., c + d * 8.],
+                                Stroke::new(1.3_f32, mint()),
+                            );
+                        }
+                    } else {
+                        ui.painter().circle_filled(c, 7., mint());
+                        ui.painter().circle_filled(
+                            c + vec2(3., -3.),
+                            6.,
+                            blend(nav_active(), accent_light(), hot * 0.55),
+                        );
+                    }
+                    let label = if self.dark { "Light mode" } else { "Dark mode" };
+                    ui.painter().text(
+                        r.left_center() + vec2(31., 0.),
+                        Align2::LEFT_CENTER,
+                        label,
+                        FontId::proportional(13.),
+                        Color32::WHITE,
+                    );
+                    if response.on_hover_text("Switch appearance").clicked() {
+                        self.dark = !self.dark;
+                        #[cfg(windows)]
+                        save_theme(self.dark);
+                        ctx.request_repaint();
+                    }
                     ui.add_space(3.0);
                     ui.painter().line_segment(
                         [
                             ui.cursor().left_top(),
                             ui.cursor().left_top() + vec2(ui.available_width(), 0.0),
                         ],
-                        Stroke::new(1.0_f32, NAV_ACTIVE),
+                        Stroke::new(1.0_f32, nav_active()),
                     );
                 });
             });
@@ -1354,20 +1567,20 @@ impl Paperflow {
         egui::TopBottomPanel::bottom("actions")
             .frame(
                 Frame::new()
-                    .fill(CARD)
-                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .fill(card_color())
+                    .stroke(Stroke::new(1.0_f32, border()))
                     .inner_margin(Margin::symmetric(24, 14)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     let color = match self.phase {
-                        Phase::Ready => MUTED,
-                        Phase::Running => ACCENT,
-                        Phase::Finished => ACCENT,
-                        Phase::Error => DANGER,
+                        Phase::Ready => muted(),
+                        Phase::Running => accent(),
+                        Phase::Finished => accent(),
+                        Phase::Error => danger(),
                     };
                     if self.busy() {
-                        ui.add(egui::Spinner::new().size(17.0).color(ACCENT));
+                        ui.add(egui::Spinner::new().size(17.0).color(accent()));
                     } else {
                         let (r, _) = ui.allocate_exact_size(vec2(12.0, 18.0), Sense::hover());
                         ui.painter().circle_filled(r.center(), 4.0, color);
@@ -1417,7 +1630,7 @@ impl Paperflow {
                 ui.label(
                     RichText::new(format!("{}", self.files.len()))
                         .size(12.0)
-                        .color(ACCENT)
+                        .color(accent())
                         .strong(),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1452,8 +1665,8 @@ impl Paperflow {
                     hover_drop || response.hovered(),
                     0.15,
                 );
-                let color = blend(Color32::from_rgb(248, 250, 251), ACCENT_LIGHT, a);
-                let stroke = Stroke::new(1.2_f32, blend(BORDER, ACCENT, a));
+                let color = blend(input_bg(), accent_light(), a);
+                let stroke = Stroke::new(1.2_f32, blend(border(), accent(), a));
                 ui.painter().rect_filled(r, 10, color);
                 // Deliberately dashed outline for a real drop target.
                 for (a, b) in [
@@ -1485,8 +1698,8 @@ impl Paperflow {
                 document_icon(
                     ui.painter(),
                     Rect::from_center_size(c - vec2(0., 38.), vec2(46., 46.)),
-                    ACCENT_LIGHT,
-                    ACCENT,
+                    accent_light(),
+                    accent(),
                 );
                 ui.painter().text(
                     c + vec2(0., 2.),
@@ -1499,14 +1712,14 @@ impl Paperflow {
                         "Drop PDFs here"
                     },
                     FontId::proportional(18.0),
-                    INK,
+                    ink(),
                 );
                 ui.painter().text(
                     c + vec2(0., 26.),
                     Align2::CENTER_CENTER,
                     "or click to browse",
                     FontId::proportional(13.0),
-                    MUTED,
+                    muted(),
                 );
 
                 if response.clicked() && !self.busy() {
@@ -1530,13 +1743,13 @@ impl Paperflow {
                         for index in range {
                             let f = &self.files[index];
                             let row_color = if index % 2 == 0 {
-                                Color32::from_rgb(249, 251, 252)
+                                stripe()
                             } else {
-                                CARD
+                                card_color()
                             };
                             Frame::new()
                                 .fill(row_color)
-                                .stroke(Stroke::new(1.0_f32, BORDER))
+                                .stroke(Stroke::new(1.0_f32, border()))
                                 .corner_radius(8)
                                 .inner_margin(Margin::symmetric(10, 8))
                                 .show(ui, |ui| {
@@ -1544,13 +1757,13 @@ impl Paperflow {
                                     ui.horizontal(|ui| {
                                         ui.label(
                                             RichText::new(format!("{:02}", index + 1))
-                                                .color(MUTED)
+                                                .color(muted())
                                                 .size(12.0)
                                                 .monospace(),
                                         );
                                         let (r, _) =
                                             ui.allocate_exact_size(vec2(34., 38.), Sense::hover());
-                                        document_icon(ui.painter(), r, ACCENT_LIGHT, ACCENT);
+                                        document_icon(ui.painter(), r, accent_light(), accent());
                                         let right = 100.0;
                                         let content =
                                             (ui.available_width() - right - 12.0).max(65.0);
@@ -1559,7 +1772,7 @@ impl Paperflow {
                                             Layout::top_down(Align::Min),
                                             |ui| {
                                                 ui.spacing_mut().item_spacing.y = 2.0;
-                                                label_trunc(ui, f.name(), INK, 14.0);
+                                                label_trunc(ui, f.name(), ink(), 14.0);
                                                 label_trunc(
                                                     ui,
                                                     format!(
@@ -1567,7 +1780,7 @@ impl Paperflow {
                                                         human_size(f.bytes),
                                                         f.folder()
                                                     ),
-                                                    MUTED,
+                                                    muted(),
                                                     11.0,
                                                 );
                                             },
@@ -1659,25 +1872,36 @@ impl Paperflow {
                 }
                 if self.tool.compression(){
                     ui.label(RichText::new("Compression mode").strong());
-                    ui.horizontal(|ui|{
-                        if animated_choice(ui,!self.compression_lossy,"Lossless"){self.compression_lossy=false;}
-                        if animated_choice(ui,self.compression_lossy,"JPEG quality"){self.compression_lossy=true;}
-                    });
-                    if self.compression_lossy {
-                        ui.add_space(5.);
-                        ui.horizontal(|ui|{
-                            ui.label(RichText::new("Quality").strong());
-                            ui.add(egui::Slider::new(&mut self.compression_quality,10..=95).suffix("%").show_value(true));
+                    if self.tool==Tool::CompressPdf {
+                        ui.horizontal_wrapped(|ui|{
+                            for (i,label) in [(0,"Lossless"),(1,"Balanced"),(2,"Maximum")] {
+                                if animated_choice(ui,self.pdf_compression==i,label){self.pdf_compression=i;}
+                            }
                         });
-                        caption(ui,"Lower quality = stronger compression. This is not a target size.");
-                        let high=self.compression_quality<=45;
-                        let message=if high{"High compression: visible artifacts and reduced text legibility are likely."} else if self.compression_quality<=70{"Warning: artifacts may be visible, especially on text and fine lines."}else{"Lossy: image detail may be altered even at high quality."};
-                        Frame::new().fill(Color32::from_rgb(255,246,231)).stroke(Stroke::new(1_f32,Color32::from_rgb(231,195,154))).corner_radius(8).inner_margin(Margin::same(8)).show(ui,|ui|{
-                            ui.label(RichText::new(message).color(if high{DANGER}else{Color32::from_rgb(128,78,22)}).size(12.5).strong());
-                        });
+                        match self.pdf_compression{
+                            0=>{ui.label(RichText::new("No additional image artifacts").color(accent()).size(12.5).strong());caption(ui,"Optimize streams and embedded images without altering decoded content.");}
+                            1=>{caption(ui,"Reduce image detail where it saves space. Text and vectors stay intact.");compression_warning(ui,"Some image artifacts are possible, especially on scans.",false);}
+                            _=>{caption(ui,"Stronger reduction of embedded image detail. Text and vectors stay intact.");compression_warning(ui,"High compression: visible artifacts and reduced scanned-text legibility are likely.",true);}
+                        }
                     }else{
-                        ui.label(RichText::new("No additional image artifacts").color(ACCENT).size(12.5).strong());
-                        caption(ui,"If a smaller result is not possible, keep the original bytes.");
+                        ui.horizontal(|ui|{
+                            if animated_choice(ui,!self.compression_lossy,"Lossless"){self.compression_lossy=false;}
+                            if animated_choice(ui,self.compression_lossy,"Adjust quality"){self.compression_lossy=true;}
+                        });
+                        if self.compression_lossy {
+                            ui.add_space(5.);
+                            ui.horizontal(|ui|{
+                                ui.label(RichText::new("Quality").strong());
+                                ui.add(egui::Slider::new(&mut self.compression_quality,10..=95).suffix("%").show_value(true));
+                            });
+                            caption(ui,"Lower quality = stronger compression. This is not a target size.");
+                            let high=self.compression_quality<=45;
+                            let message=if high{"High compression: visible artifacts and reduced text legibility are likely."} else if self.compression_quality<=70{"Warning: artifacts may be visible, especially on text and fine lines."}else{"Lossy: image detail may be altered even at high quality."};
+                            compression_warning(ui,message,high);
+                        }else{
+                            ui.label(RichText::new("No additional image artifacts").color(accent()).size(12.5).strong());
+                            caption(ui,"Repack JPEG coefficients and PNG streams without reducing quality.");
+                        }
                     }
                 }else if self.tool.images(){
                     ui.label(RichText::new("Page size").strong());
@@ -1716,16 +1940,16 @@ impl Paperflow {
             }
             if self.tool.compression(){
                 ui.add_space(3.);
-                caption(ui,if self.tool==Tool::CompressPdf {"Optimizes PDF streams and duplicate images. JPEG quality affects eligible embedded images only. Signatures and encrypted PDFs are left unchanged."}else{"PNG lossless optimization; BMP/PNM may convert to PNG. JPEG quality recompresses eligible JPEGs and opaque 8-bit PNGs. Other formats are copied unchanged. Converted files may lose format-specific metadata."});
+                caption(ui,if self.tool==Tool::CompressPdf {"Signed and encrypted PDFs are left unchanged. Balanced and Maximum only reduce eligible embedded images; they do not flatten pages."}else{"Lossless supports JPEG and PNG; BMP/PNM may convert to PNG. Adjust quality supports JPEG and opaque PNG. Other formats may be unchanged. Converted files may lose format-specific metadata."});
                 ui.add_space(4.);
-                caption(ui,"Every output is no larger than its source.");
+                caption(ui,"Already optimized or unsupported files are copied unchanged. Outputs are never larger than the source.");
             }
             if self.tool==Tool::BackPages{caption(ui,"The first PDF contains the front pages. The second PDF contains the corresponding backs.");}
             ui.separator();ui.add_space(5.0);
             let valid=self.tool.count_valid(self.files.len());
             ui.horizontal(|ui|{
-                let(r,_)=ui.allocate_exact_size(vec2(10.,16.),Sense::hover());ui.painter().circle_filled(r.center(),4.,if valid{ACCENT}else{MUTED});
-                ui.label(RichText::new(if valid{"Input count ready"}else{info.needs}).color(if valid{ACCENT}else{MUTED}).size(12.5));
+                let(r,_)=ui.allocate_exact_size(vec2(10.,16.),Sense::hover());ui.painter().circle_filled(r.center(),4.,if valid{accent()}else{muted()});
+                ui.label(RichText::new(if valid{"Input count ready"}else{info.needs}).color(if valid{accent()}else{muted()}).size(12.5));
             });
             ui.add_space(6.0);
             caption(ui,"Original documents are never overwritten.");
@@ -1746,7 +1970,7 @@ impl Paperflow {
                     }
                 })
                 .size(13.)
-                .color(MUTED),
+                .color(muted()),
             );
             let avail = ui.available_width();
             ui.horizontal(|ui| {
@@ -1812,13 +2036,13 @@ impl Paperflow {
                         .show(ui, |ui| {
                             for line in &self.logs {
                                 let color = if line.starts_with("Error:") {
-                                    DANGER
+                                    danger()
                                 } else if line.starts_with("Warning:") {
-                                    Color32::from_rgb(147, 86, 14)
+                                    warning_ink()
                                 } else if line.starts_with("Done:") {
-                                    ACCENT
+                                    accent()
                                 } else {
-                                    MUTED
+                                    muted()
                                 };
                                 ui.label(RichText::new(line).color(color).size(12.5));
                             }
@@ -1845,7 +2069,7 @@ impl Paperflow {
                 RichText::new(self.tool.info().heading)
                     .strong()
                     .size(31.)
-                    .color(INK),
+                    .color(ink()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if primary(
@@ -1871,7 +2095,7 @@ impl Paperflow {
             label_trunc(
                 ui,
                 format!("{}  ·  {}", file.name(), human_size(file.bytes)),
-                MUTED,
+                muted(),
                 14.,
             );
         } else {
@@ -1883,8 +2107,8 @@ impl Paperflow {
         if self.tool.split() || self.tool == Tool::Rotate {
             let info = self.tool.info();
             Frame::new()
-                .fill(CARD)
-                .stroke(Stroke::new(1_f32, BORDER))
+                .fill(card_color())
+                .stroke(Stroke::new(1_f32, border()))
                 .corner_radius(10)
                 .inner_margin(Margin::symmetric(12, 8))
                 .show(ui, |ui| {
@@ -1900,7 +2124,7 @@ impl Paperflow {
                         });
                         if self.tool == Tool::Rotate {
                             ui.add_enabled_ui(!self.busy(), |ui| {
-                                ui.label(RichText::new("Clockwise").size(12.).color(MUTED));
+                                ui.label(RichText::new("Clockwise").size(12.).color(muted()));
                                 for a in ["90", "180", "270"] {
                                     if animated_choice(ui, self.second == a, &format!("{a}°")) {
                                         self.second = a.into();
@@ -1910,7 +2134,7 @@ impl Paperflow {
                         } else {
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(info.first_hint).size(12.).color(MUTED),
+                                    RichText::new(info.first_hint).size(12.).color(muted()),
                                 )
                                 .truncate(),
                             )
@@ -1935,7 +2159,7 @@ impl Paperflow {
                     "Save as"
                 })
                 .size(13.)
-                .color(MUTED),
+                .color(muted()),
             );
             let avail = ui.available_width();
             ui.add_enabled_ui(!self.busy() && !self.files.is_empty(), |ui| {
@@ -1971,6 +2195,10 @@ impl Paperflow {
         }
     }
     fn render(&mut self, ctx: &egui::Context) {
+        set_night(self.dark);
+        if ctx.style().visuals.dark_mode != self.dark {
+            apply_theme(ctx, self.dark);
+        }
         self.poll();
         if self.busy() {
             ctx.request_repaint_after(Duration::from_millis(80));
@@ -1995,7 +2223,7 @@ impl Paperflow {
         egui::CentralPanel::default()
             .frame(
                 Frame::new()
-                    .fill(BG)
+                    .fill(bg())
                     .inner_margin(Margin::symmetric(24, 20)),
             )
             .show(ctx, |ui| {
@@ -2008,8 +2236,8 @@ impl Paperflow {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let i = self.tool.info();
-                        ui.label(RichText::new(i.heading).strong().size(31.0).color(INK));
-                        ui.label(RichText::new(i.description).size(15.).color(MUTED));
+                        ui.label(RichText::new(i.heading).strong().size(31.0).color(ink()));
+                        ui.label(RichText::new(i.description).size(15.).color(muted()));
                         ui.add_space(15.);
                         let w = ui.available_width();
                         if w >= 640.0 {
@@ -2064,6 +2292,19 @@ fn app_icon() -> egui::IconData {
 }
 
 #[cfg(windows)]
+fn theme_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Paperflow").join("theme.txt"))
+}
+#[cfg(windows)]
+fn save_theme(dark: bool) {
+    if let Some(path) = theme_path() {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, if dark { "dark" } else { "light" });
+    }
+}
+#[cfg(windows)]
 fn main() {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -2080,6 +2321,10 @@ fn main() {
         Box::new(|cc| {
             style(&cc.egui_ctx);
             let mut app = Paperflow::new();
+            app.dark = theme_path()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .is_some_and(|s| s.trim() == "dark");
+            apply_theme(&cc.egui_ctx, app.dark);
             app.add_paths(std::env::args_os().skip(1).map(PathBuf::from));
             Ok(Box::new(app))
         }),

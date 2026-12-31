@@ -8,6 +8,7 @@ use image::{
     ImageReader,
 };
 use lopdf::{Document, Object, ObjectId, Stream};
+use rayon::prelude::*;
 use std::{
     collections::HashMap,
     io::{Cursor, Read, Write},
@@ -81,7 +82,7 @@ fn signed(o: &Object) -> bool {
         _ => false,
     }
 }
-fn pdf_image(s: &Stream, quality: u8) -> Result<Option<Vec<u8>>> {
+fn pdf_image(s: &Stream, quality: u8, channels: usize) -> Result<Option<Vec<u8>>> {
     if !is_image(s)
         || !s.allows_compression
         || [
@@ -109,14 +110,9 @@ fn pdf_image(s: &Stream, quality: u8) -> Result<Option<Vec<u8>>> {
     {
         return Ok(None);
     }
-    let cs = s
-        .dict
-        .get(b"ColorSpace")
-        .and_then(Object::as_name)
-        .unwrap_or(b"");
-    let (channels, ct) = match cs {
-        b"DeviceRGB" => (3, image::ExtendedColorType::Rgb8),
-        b"DeviceGray" => (1, image::ExtendedColorType::L8),
+    let ct = match channels {
+        3 => image::ExtendedColorType::Rgb8,
+        1 => image::ExtendedColorType::L8,
         _ => return Ok(None),
     };
     let w = s.dict.get(b"Width")?.as_i64()?.try_into()?;
@@ -133,12 +129,10 @@ fn pdf_image(s: &Stream, quality: u8) -> Result<Option<Vec<u8>>> {
         // Only ordinary grayscale and RGB/YCbCr JPEGs, with default colour transform.
         if let Ok(params) = s.dict.get(b"DecodeParms") {
             if !matches!(params, Object::Null)
-                && params
-                    .as_dict()
-                    .ok()
-                    .and_then(|d| d.get(b"ColorTransform").ok())
-                    .and_then(|v| v.as_i64().ok())
-                    != Some(1)
+                && !params.as_dict().ok().is_some_and(|d| {
+                    !d.has(b"ColorTransform")
+                        || d.get(b"ColorTransform").and_then(Object::as_i64).ok() == Some(1)
+                })
             {
                 return Ok(None);
             }
@@ -147,7 +141,7 @@ fn pdf_image(s: &Stream, quality: u8) -> Result<Option<Vec<u8>>> {
             return Ok(None);
         }
         let im = decode_image(&s.content, ImageFormat::Jpeg)?;
-        if im.width() != w || im.height() != h {
+        if im.width() != w || im.height() != h || im.color().channel_count() as usize != channels {
             return Ok(None);
         }
         if channels == 1 {
@@ -238,6 +232,71 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
         c
     }
 }
+fn resolve_object<'a>(doc: &'a Document, obj: &'a Object) -> Option<&'a Object> {
+    let mut o = obj;
+    for _ in 0..16 {
+        if let Object::Reference(id) = o {
+            o = doc.objects.get(id)?;
+        } else {
+            return Some(o);
+        }
+    }
+    None
+}
+fn optimize_stream(s: &mut Stream, mode: Mode, channels: usize) -> Result<(usize, usize, usize)> {
+    if !s.allows_compression
+        || s.dict.has(b"F")
+        || s.dict.has(b"FFilter")
+        || matches!(
+            s.dict.get(b"Type").and_then(Object::as_name).ok(),
+            Some(b"Metadata" | b"EmbeddedFile" | b"XRef" | b"ObjStm")
+        )
+    {
+        return Ok((0, 0, 0));
+    }
+    if let Mode::Quality(q) = mode {
+        if channels > 0 {
+            if let Ok(Some(jpeg)) = pdf_image(s, q, channels) {
+                // Optimize generated JPEG entropy as well, without further image loss.
+                let jpeg = crate::jpeg_lossless::optimize(&jpeg)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(jpeg);
+                s.dict.set("Filter", "DCTDecode");
+                s.dict.remove(b"DecodeParms");
+                s.set_content(jpeg);
+                return Ok((0, 1, 0));
+            }
+        }
+    }
+    if is_image(s) && single_filter(s, b"DCTDecode") {
+        if let Ok(Some(bytes)) = crate::jpeg_lossless::optimize(&s.content) {
+            s.set_content(bytes);
+            return Ok((0, 0, 1));
+        }
+    } else if !s.dict.has(b"Filter") {
+        if !s.dict.has(b"DecodeParms") && s.content.len() <= MAX_INFLATE && s.content.len() > 64 {
+            // Best-level zlib instead of lopdf's default compression.
+            if let Ok(z) = deflate(&s.content) {
+                if z.len() + 20 < s.content.len() {
+                    s.dict.set("Filter", "FlateDecode");
+                    s.set_content(z);
+                    return Ok((1, 0, 0));
+                }
+            }
+        }
+    } else if single_filter(s, b"FlateDecode") && s.content.len() <= MAX_INFLATE {
+        if let Ok(plain) = inflate(&s.content, MAX_INFLATE) {
+            if let Ok(z) = deflate(&plain) {
+                if z.len() < s.content.len() {
+                    s.set_content(z);
+                    return Ok((1, 0, 0));
+                }
+            }
+        }
+    }
+    Ok((0, 0, 0))
+}
 fn optimize_pdf(data: &[u8], mode: Mode) -> Result<(Option<Vec<u8>>, String, usize)> {
     let mut doc = Document::load_mem(data).context("Reading PDF")?;
     let n = doc.get_pages().len();
@@ -245,60 +304,75 @@ fn optimize_pdf(data: &[u8], mode: Mode) -> Result<(Option<Vec<u8>>, String, usi
     if doc.is_encrypted() || doc.trailer.has(b"Encrypt") {
         return Ok((None, "encrypted PDF left unchanged".into(), n));
     }
-    if data.windows(10).any(|v| v == b"/ByteRange") || doc.objects.values().any(signed) {
+    if memchr::memmem::find(data, b"/ByteRange").is_some() || doc.objects.values().any(signed) {
         return Ok((
             None,
             "signed PDF left unchanged to protect signatures".into(),
             n,
         ));
     }
-    let mut images = 0;
-    let mut streams = 0;
-    // Recompress only recognised streams; retain all decoding parameters,
-    // original image formats, structural metadata and original page objects.
-    for o in doc.objects.values_mut() {
-        let Object::Stream(s) = o else { continue };
-        if !s.allows_compression
-            || s.dict.has(b"F")
-            || s.dict.has(b"FFilter")
-            || matches!(
-                s.dict.get(b"Type").and_then(Object::as_name).ok(),
-                Some(b"Metadata" | b"EmbeddedFile" | b"XRef" | b"ObjStm")
-            )
-        {
-            continue;
-        }
-        if let Mode::Quality(q) = mode {
-            if let Ok(Some(jpeg)) = pdf_image(s, q) {
-                s.dict.set("Filter", "DCTDecode");
-                s.dict.remove(b"DecodeParms");
-                s.set_content(jpeg);
-                images += 1;
-                continue;
-            }
-        }
-        if !s.dict.has(b"Filter") {
-            if s.dict.has(b"DecodeParms") {
-                continue;
-            }
-            if s.content.len() <= MAX_INFLATE && s.content.len() > 64 {
-                let old = s.content.len();
-                s.compress()?;
-                if s.content.len() < old {
-                    streams += 1;
+    // Resolve direct/indirect DeviceRGB, DeviceGray and ICCBased RGB/gray.
+    // ICC profile references remain unchanged; no color-profile conversion.
+    let channels: HashMap<ObjectId, usize> = if matches!(mode, Mode::Quality(_)) {
+        doc.objects
+            .iter()
+            .filter_map(|(&id, o)| {
+                let st = o.as_stream().ok()?;
+                if !is_image(st) {
+                    return None;
                 }
-            }
-        } else if single_filter(s, b"FlateDecode") && s.content.len() <= MAX_INFLATE {
-            if let Ok(plain) = inflate(&s.content, MAX_INFLATE) {
-                if let Ok(z) = deflate(&plain) {
-                    if z.len() < s.content.len() {
-                        s.set_content(z);
-                        streams += 1;
+                let cs = st.dict.get(b"ColorSpace").ok()?;
+                let cs = resolve_object(&doc, cs)?;
+                let n = match cs {
+                    Object::Name(n) if n == b"DeviceRGB" => 3,
+                    Object::Name(n) if n == b"DeviceGray" => 1,
+                    Object::Array(a)
+                        if a.len() == 2 && a[0].as_name().ok() == Some(b"ICCBased") =>
+                    {
+                        let profile = resolve_object(&doc, &a[1])?.as_stream().ok()?;
+                        let n = profile.dict.get(b"N").ok()?.as_i64().ok()?;
+                        // Only the conventional 0..1 component range is supported.
+                        if profile.dict.has(b"Range") {
+                            return None;
+                        }
+                        if n == 1 || n == 3 {
+                            n as usize
+                        } else {
+                            return None;
+                        }
                     }
-                }
-            }
+                    _ => return None,
+                };
+                Some((id, n))
+            })
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    // Process small independent streams concurrently, with at most 2 large
+    // streams at once. This avoids multiplying the inflation memory limit by
+    // the machine's core count. Keep result order immaterial to PDF objects.
+    let mut work: Vec<_> = doc
+        .objects
+        .iter_mut()
+        .filter_map(|(&id, o)| o.as_stream_mut().ok().map(|s| (id, s)))
+        .collect();
+    let mut streams = 0;
+    let mut images = 0;
+    let mut jpeg_streams = 0;
+    for batch in work.chunks_mut(2) {
+        let results: Vec<_> = batch
+            .par_iter_mut()
+            .map(|(id, s)| optimize_stream(s, mode, channels.get(id).copied().unwrap_or(0)))
+            .collect();
+        for r in results {
+            let (a, b, c) = r?;
+            streams += a;
+            images += b;
+            jpeg_streams += c;
         }
     }
+    drop(work);
     // Deduplicate only identical image streams, not arbitrary PDF objects.
     // Avoid images with external references or structural semantics.
     let mut seen: HashMap<(usize, u32), Vec<ObjectId>> = HashMap::new();
@@ -358,7 +432,7 @@ fn optimize_pdf(data: &[u8], mode: Mode) -> Result<(Option<Vec<u8>>, String, usi
         check.get_pages().len() == n,
         "Page count changed during optimization"
     );
-    Ok((Some(out),format!("{streams} optimized streams, {} duplicate images, {removed} unused objects, {images} JPEG-recompressed images",duplicate.len()),n))
+    Ok((Some(out),format!("{streams} optimized streams, {jpeg_streams} lossless JPEG streams, {} duplicate images, {removed} unused objects, {images} reduced-detail images",duplicate.len()),n))
 }
 fn push_chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
     out.extend_from_slice(&(data.len() as u32).to_be_bytes());
@@ -463,7 +537,7 @@ fn image_to_jpeg(data: &[u8], format: ImageFormat, quality: u8) -> Result<Option
             return Ok(None);
         }
     } else if format == ImageFormat::Jpeg {
-        if data.windows(4).any(|w| w == b"MPF\0")
+        if memchr::memmem::find(data, b"MPF\0").is_some()
             || crate::image_fast::jpeg(data.to_vec())?.is_none()
         {
             return Ok(None);
@@ -490,6 +564,10 @@ fn image_to_jpeg(data: &[u8], format: ImageFormat, quality: u8) -> Result<Option
         encoder.set_exif_metadata(exif)?;
     }
     encoder.encode(im.as_bytes(), im.width(), im.height(), im.color().into())?;
+    let bytes = crate::jpeg_lossless::optimize(&bytes)
+        .ok()
+        .flatten()
+        .unwrap_or(bytes);
     Ok((bytes.len() < data.len()).then_some(bytes))
 }
 fn optimize_image(
@@ -539,11 +617,24 @@ fn optimize_image(
                 Ok((None, None, "no smaller lossless conversion".into()))
             }
         }
-        Some(ImageFormat::Jpeg) => Ok((
-            None,
-            None,
-            "JPEG kept unchanged; lossless re-encoding unavailable".into(),
-        )),
+        Some(ImageFormat::Jpeg) => match crate::jpeg_lossless::optimize(data) {
+            Ok(Some(bytes)) => Ok((
+                Some(bytes),
+                None,
+                "lossless JPEG Huffman optimization (original coefficients and metadata kept)"
+                    .into(),
+            )),
+            Ok(None) => Ok((
+                None,
+                None,
+                "JPEG already entropy-optimized; no smaller lossless result".into(),
+            )),
+            Err(_) => Ok((
+                None,
+                None,
+                "JPEG structure not supported for safe lossless optimization".into(),
+            )),
+        },
         _ => Ok((
             None,
             None,
@@ -590,62 +681,99 @@ pub fn run(
     let mut stats = Stats::default();
     let start = Instant::now();
     if let Mode::Quality(q) = mode {
-        progress(format!("Warning: JPEG quality {q} is lossy. Low settings may introduce visible artifacts and reduce scanned-text legibility."));
+        progress(if pdf {
+            format!("Warning: PDF image-detail reduction is lossy (internal quality {q}); text and vectors are not rasterized.")
+        } else {
+            format!("Warning: JPEG quality {q} is lossy. Low settings may introduce visible artifacts and reduce scanned-text legibility.")
+        });
     }
-    for src in files {
-        let result = (|| -> Result<(PathBuf, u64, u64, usize, String)> {
-            let size = std::fs::metadata(&src)?.len();
-            ensure!(
-                size <= MAX_FILE,
-                "File exceeds 512 MiB compression safety limit"
-            );
-            let data = std::fs::read(&src)?;
-            let (candidate, ext, n, note) = if pdf {
-                let (c, m, n) = optimize_pdf(&data, mode)?;
-                (c, None, n, m)
-            } else {
-                let (c, e, m) = optimize_image(&data, mode)?;
-                (c, e, 0, m)
-            };
-            let smaller = candidate.as_ref().filter(|b| b.len() < data.len());
-            let bytes = smaller.map(Vec::as_slice).unwrap_or(&data);
-            let path = destination(&folder, &src, if smaller.is_some() { ext } else { None });
-            let mut tmp = tempfile::NamedTempFile::new_in(&folder)?;
-            tmp.write_all(bytes)?;
-            tmp.persist_noclobber(&path).map_err(|e| e.error)?;
-            Ok((path, data.len() as u64, bytes.len() as u64, n, note))
-        })();
-        match result {
-            Ok((path, a, b, n, note)) => {
-                let saved = if a == 0 {
-                    0.
-                } else {
-                    100. * (1. - b as f64 / a as f64)
-                };
-                progress(format!(
-                    "{}: {} → {} bytes · {:.1}% saved · {}",
-                    src.file_name().unwrap_or_default().to_string_lossy(),
-                    a,
-                    b,
-                    saved,
-                    if a == b {
-                        format!("unchanged ({note})")
-                    } else {
-                        note
-                    }
-                ));
-                stats.input_bytes += a;
-                stats.output_bytes += b;
-                stats.unchanged += usize::from(a == b);
-                report.files.push(path);
-                report.pages += n;
+    // Batch up to four photographs (two PDFs), with an input byte budget.
+    // Optimization runs concurrently; deterministic, collision-safe saves stay ordered.
+    let mut offset = 0;
+    while offset < files.len() {
+        let mut end = offset;
+        let mut total = 0u64;
+        let max = if pdf { 2 } else { 4 };
+        while end < files.len() && end - offset < max {
+            let size = std::fs::metadata(&files[end]).map(|m| m.len()).unwrap_or(0);
+            if end > offset && total.saturating_add(size) > 64 * 1024 * 1024 {
+                break;
             }
-            Err(e) => {
-                let m = format!("{}: {e:#}", src.display());
-                progress(format!("Warning: {m}"));
-                report.warnings.push(m);
+            total = total.saturating_add(size);
+            end += 1;
+        }
+        let group = &files[offset..end];
+        let results: Vec<
+            Result<(
+                Vec<u8>,
+                Option<Vec<u8>>,
+                Option<&'static str>,
+                usize,
+                String,
+            )>,
+        > = group
+            .par_iter()
+            .map(|src| {
+                let size = std::fs::metadata(src)?.len();
+                ensure!(
+                    size <= MAX_FILE,
+                    "File exceeds 512 MiB compression safety limit"
+                );
+                let data = std::fs::read(src)?;
+                let (candidate, ext, n, note) = if pdf {
+                    let (c, m, n) = optimize_pdf(&data, mode)?;
+                    (c, None, n, m)
+                } else {
+                    let (c, e, m) = optimize_image(&data, mode)?;
+                    (c, e, 0, m)
+                };
+                Ok((data, candidate, ext, n, note))
+            })
+            .collect();
+        for (src, prepared) in group.iter().zip(results) {
+            let result = (|| -> Result<(PathBuf, u64, u64, usize, String)> {
+                let (data, candidate, ext, n, note) = prepared?;
+                let smaller = candidate.as_ref().filter(|b| b.len() < data.len());
+                let bytes = smaller.map(Vec::as_slice).unwrap_or(&data);
+                let path = destination(&folder, src, if smaller.is_some() { ext } else { None });
+                let mut tmp = tempfile::NamedTempFile::new_in(&folder)?;
+                tmp.write_all(bytes)?;
+                tmp.persist_noclobber(&path).map_err(|e| e.error)?;
+                Ok((path, data.len() as u64, bytes.len() as u64, n, note))
+            })();
+            match result {
+                Ok((path, a, b, n, note)) => {
+                    let saved = if a == 0 {
+                        0.
+                    } else {
+                        100. * (1. - b as f64 / a as f64)
+                    };
+                    progress(format!(
+                        "{}: {} → {} bytes · {:.1}% saved · {}",
+                        src.file_name().unwrap_or_default().to_string_lossy(),
+                        a,
+                        b,
+                        saved,
+                        if a == b {
+                            format!("unchanged ({note})")
+                        } else {
+                            note
+                        }
+                    ));
+                    stats.input_bytes += a;
+                    stats.output_bytes += b;
+                    stats.unchanged += usize::from(a == b);
+                    report.files.push(path);
+                    report.pages += n;
+                }
+                Err(e) => {
+                    let m = format!("{}: {e:#}", src.display());
+                    progress(format!("Warning: {m}"));
+                    report.warnings.push(m);
+                }
             }
         }
+        offset = end;
     }
     ensure!(
         !report.files.is_empty(),

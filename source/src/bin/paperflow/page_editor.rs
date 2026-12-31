@@ -123,7 +123,12 @@ const ROW_GAP: f32 = 6.;
 const PANE_INSET: f32 = 13.;
 const PREVIEW_GUTTER: f32 = 10.;
 const PAPER_MARGIN: f32 = 8.;
-const VIEW_BG: Color32 = Color32::from_rgb(231, 237, 240);
+fn view_bg() -> Color32 {
+    tone(
+        Color32::from_rgb(231, 237, 240),
+        Color32::from_rgb(12, 21, 27),
+    )
+}
 
 fn preview_texture_options() -> egui::TextureOptions {
     // The native PDF renderer supplies pixels at the target display scale.
@@ -152,10 +157,10 @@ fn contained_scroll_style(ui: &mut Ui) {
     scroll.foreground_color = true;
     ui.spacing_mut().scroll = scroll;
     let visuals = ui.visuals_mut();
-    visuals.extreme_bg_color = Color32::from_rgb(218, 228, 232);
-    visuals.widgets.inactive.fg_stroke.color = Color32::from_rgb(143, 161, 168);
-    visuals.widgets.hovered.fg_stroke.color = ACCENT;
-    visuals.widgets.active.fg_stroke.color = ACCENT;
+    visuals.extreme_bg_color = scroll_track();
+    visuals.widgets.inactive.fg_stroke.color = scroll_thumb();
+    visuals.widgets.hovered.fg_stroke.color = accent();
+    visuals.widgets.active.fg_stroke.color = accent();
     // egui's usual 3-point paint margin is useful for text, but unsafe in a
     // PDF viewport: it lets a scrolled page paint outside the visible canvas.
     ui.visuals_mut().clip_rect_margin = 0.;
@@ -164,11 +169,7 @@ fn preview_nav_button(ui: &mut Ui, next: bool, enabled: bool) -> bool {
     let response = animated_button(ui, "", vec2(32., 32.), enabled, false, false);
     let c = response.rect.center();
     let d = if next { 1. } else { -1. };
-    let color = if enabled {
-        INK
-    } else {
-        Color32::from_rgb(168, 184, 188)
-    };
+    let color = if enabled { ink() } else { disabled_ink() };
     ui.painter().add(egui::Shape::line(
         vec![
             c + vec2(-3. * d, -5.),
@@ -200,6 +201,10 @@ pub(super) struct PageEditor {
     rotate_flags: Vec<bool>,
     quarter_turns: u8,
     parts: Vec<usize>,
+    plan_key: Option<(Tool, String, usize)>,
+    rotation_key: Option<(String, i64, usize)>,
+    ordered_for: Option<ListOrder>,
+    ordered_cache: Vec<usize>,
     plan_message: String,
     bookmark_rx: Option<Receiver<(usize, Result<Vec<usize>, String>)>>,
     bookmark_result: Option<(usize, Result<Vec<usize>, String>)>,
@@ -433,6 +438,30 @@ impl PageEditor {
         self.mode.unwrap_or(Tool::CustomSplit) == Tool::CustomSplit
     }
     pub(super) fn configure(&mut self, mode: Tool, setting: &str, ctx: &egui::Context) {
+        // Rebuild boundaries and sorting only when input, parameters, or a
+        // bookmark result actually change, not on every repaint/zoom tick.
+        if mode == Tool::SplitBookmarks {
+            if let Some(rx) = &self.bookmark_rx {
+                if let Ok(result) = rx.try_recv() {
+                    self.bookmark_result = Some(result);
+                    self.bookmark_rx = None;
+                    self.plan_key = None;
+                }
+            }
+        }
+        let n = self.count();
+        if self
+            .plan_key
+            .as_ref()
+            .is_some_and(|(m, s, c)| *m == mode && s == setting && *c == n)
+        {
+            return;
+        }
+        self.plan_key = Some((mode, setting.to_owned(), n));
+        self.ordered_for = None;
+        if mode != Tool::Rotate {
+            self.rotation_key = None;
+        }
         if self.mode != Some(mode)
             && !matches!(self.list_order, ListOrder::PageAsc | ListOrder::PageDesc)
         {
@@ -461,12 +490,6 @@ impl PageEditor {
                 cuts
             }),
             Tool::SplitBookmarks => {
-                if let Some(rx) = &self.bookmark_rx {
-                    if let Ok(result) = rx.try_recv() {
-                        self.bookmark_result = Some(result);
-                        self.bookmark_rx = None;
-                    }
-                }
                 let Some(level) = positive().filter(|v| *v <= 64) else {
                     self.plan_message = "Enter a bookmark level from 1 to 64.".into();
                     return;
@@ -524,6 +547,17 @@ impl PageEditor {
         }
     }
     pub(super) fn configure_rotation(&mut self, range: &str, degrees: i64, ctx: &egui::Context) {
+        let count = self.count();
+        if self.mode == Some(Tool::Rotate)
+            && self
+                .rotation_key
+                .as_ref()
+                .is_some_and(|(r, d, n)| r == range && *d == degrees && *n == count)
+        {
+            return;
+        }
+        self.rotation_key = Some((range.to_owned(), degrees, count));
+        self.ordered_for = None;
         let previous = self.rotation(self.selected);
         self.configure(Tool::Rotate, range, ctx);
         self.quarter_turns = (degrees.rem_euclid(360) / 90) as u8;
@@ -598,9 +632,16 @@ impl PageEditor {
             ListOrder::PartStarts if !self.parts.is_empty() => {
                 pages.retain(|&i| i == 0 || self.parts[i] != self.parts[i - 1])
             }
-            ListOrder::KeptFirst => pages.sort_by_key(|&i| (!self.kept[i], i)),
-            ListOrder::RemovedFirst => pages.sort_by_key(|&i| (self.kept[i], i)),
-            ListOrder::RotatedFirst => pages.sort_by_key(|&i| (self.rotation(i) == 0, i)),
+            ListOrder::KeptFirst | ListOrder::RemovedFirst | ListOrder::RotatedFirst => {
+                let first = |i: usize| match self.list_order {
+                    ListOrder::KeptFirst => self.kept[i],
+                    ListOrder::RemovedFirst => !self.kept[i],
+                    _ => self.rotation(i) != 0,
+                };
+                pages.clear();
+                pages.extend((0..self.count()).filter(|&i| first(i)));
+                pages.extend((0..self.count()).filter(|&i| !first(i)));
+            }
             _ => {}
         }
         pages
@@ -726,6 +767,7 @@ impl PageEditor {
         );
         if toggle.clicked() && !busy && custom {
             self.kept[i] = !self.kept[i];
+            self.ordered_for = None;
             toggle.mark_changed();
             ui.ctx().request_repaint();
         }
@@ -748,16 +790,12 @@ impl PageEditor {
         let a = ui
             .ctx()
             .animate_bool_with_time(ui.id().with(("page-selected", i)), active, 0.13);
-        let bg = if i % 2 == 0 {
-            Color32::from_rgb(249, 251, 252)
-        } else {
-            CARD
-        };
+        let row_bg = if i % 2 == 0 { stripe() } else { card_color() };
         p.rect(
             r,
             8.,
-            blend(blend(bg, BG, h.max(t)), ACCENT_LIGHT, a),
-            Stroke::new(1_f32, blend(BORDER, ACCENT, a.max(h * 0.6))),
+            blend(blend(row_bg, bg(), h.max(t)), accent_light(), a),
+            Stroke::new(1_f32, blend(border(), accent(), a.max(h * 0.6))),
             StrokeKind::Inside,
         );
         if custom {
@@ -767,24 +805,27 @@ impl PageEditor {
                     .animate_bool_with_time(ui.id().with(("page-checked", i)), kept, 0.14);
             let checkbox_fill = if kept {
                 if busy {
-                    Color32::from_rgb(135, 172, 168)
+                    tone(
+                        Color32::from_rgb(135, 172, 168),
+                        Color32::from_rgb(55, 93, 89),
+                    )
                 } else {
-                    ACCENT
+                    primary_fill()
                 }
             } else {
-                CARD
+                card_color()
             };
             let checkbox_border = if kept {
                 checkbox_fill
             } else if toggle.hovered() {
-                ACCENT
+                accent()
             } else {
-                Color32::from_rgb(168, 184, 188)
+                disabled_ink()
             };
             p.rect(
                 square,
                 4.,
-                blend(CARD, checkbox_fill, checked_anim),
+                blend(card_color(), checkbox_fill, checked_anim),
                 Stroke::new(1.0_f32, checkbox_border),
                 StrokeKind::Inside,
             );
@@ -799,7 +840,7 @@ impl PageEditor {
                 p.rect_stroke(
                     square.expand(2.),
                     5.,
-                    Stroke::new(1.0_f32, ACCENT),
+                    Stroke::new(1.0_f32, accent()),
                     StrokeKind::Inside,
                 );
             }
@@ -809,14 +850,14 @@ impl PageEditor {
             Align2::LEFT_CENTER,
             format!("Page {}", i + 1),
             FontId::proportional(14.),
-            INK,
+            ink(),
         );
         p.text(
             r.right_center() - vec2(10., 0.),
             Align2::RIGHT_CENTER,
             self.page_status(i),
             FontId::proportional(12.),
-            if !custom || kept { ACCENT } else { DANGER },
+            if !custom || kept { accent() } else { danger() },
         );
         if custom {
             toggle.on_hover_text(if kept {
@@ -837,10 +878,14 @@ impl PageEditor {
         if self.custom() {
             let keep = self.kept_count();
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{keep} kept")).strong().color(ACCENT));
+                ui.label(
+                    RichText::new(format!("{keep} kept"))
+                        .strong()
+                        .color(accent()),
+                );
                 ui.label(
                     RichText::new(format!("{} removed", self.count() - keep))
-                        .color(MUTED)
+                        .color(muted())
                         .size(13.),
                 );
             });
@@ -858,6 +903,7 @@ impl PageEditor {
                     ("Invert", 2, 0.28),
                 ] {
                     if secondary(ui, label, vec2(available * fraction, 32.), enabled) {
+                        self.ordered_for = None;
                         match action {
                             0 => self.kept.fill(true),
                             1 => self.kept.fill(false),
@@ -871,7 +917,7 @@ impl PageEditor {
             ui.label(
                 RichText::new(&self.plan_message)
                     .size(12.5)
-                    .color(ACCENT)
+                    .color(accent())
                     .strong(),
             );
         }
@@ -894,7 +940,7 @@ impl PageEditor {
                 "Click any page to preview."
             })
             .size(12.)
-            .color(MUTED),
+            .color(muted()),
         );
         let allowed = self.allowed_orders();
         if !allowed.contains(&self.list_order) {
@@ -902,7 +948,7 @@ impl PageEditor {
         }
         let before = self.list_order;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Sort / view").size(12.).color(MUTED));
+            ui.label(RichText::new("Sort / view").size(12.).color(muted()));
             let combo = egui::ComboBox::from_id_salt("split-list-sort")
                 .selected_text(self.list_order.label())
                 .width((ui.available_width() - 8.).max(80.))
@@ -918,7 +964,12 @@ impl PageEditor {
         if before != self.list_order {
             self.scroll_to_selected = true;
         }
-        let pages = self.ordered_pages();
+        let pages = if self.ordered_for == Some(self.list_order) {
+            std::mem::take(&mut self.ordered_cache)
+        } else {
+            self.ordered_for = Some(self.list_order);
+            self.ordered_pages()
+        };
         let (rect, _) =
             ui.allocate_exact_size(ui.available_size().max(vec2(1., 1.)), Sense::hover());
         #[cfg(test)]
@@ -951,6 +1002,7 @@ impl PageEditor {
                 self.page_row(ui, pages[i], busy);
             }
         });
+        self.ordered_cache = pages;
     }
     fn preview(&mut self, ui: &mut Ui) {
         let n = self.count();
@@ -959,8 +1011,8 @@ impl PageEditor {
             ui.spacing_mut().item_spacing.x = 6.;
             ui.spacing_mut().interact_size.y = 32.;
             ui.spacing_mut().button_padding = vec2(8., 5.);
-            ui.visuals_mut().widgets.inactive.bg_fill = CARD;
-            ui.visuals_mut().widgets.inactive.weak_bg_fill = CARD;
+            ui.visuals_mut().widgets.inactive.bg_fill = card_color();
+            ui.visuals_mut().widgets.inactive.weak_bg_fill = card_color();
             if preview_nav_button(ui, false, n > 0 && self.selected > 0) {
                 self.select(self.selected - 1, true);
             }
@@ -1028,9 +1080,9 @@ impl PageEditor {
                 ui.spacing_mut().item_spacing.x = 6.;
                 let (dot, _) = ui.allocate_exact_size(vec2(8., 12.), Sense::hover());
                 let color = if !self.custom() || kept {
-                    ACCENT
+                    accent()
                 } else {
-                    DANGER
+                    danger()
                 };
                 ui.painter().circle_filled(dot.center(), 3.5, color);
                 ui.label(
@@ -1069,7 +1121,7 @@ impl PageEditor {
                             },
                         )
                         .size(12.)
-                        .color(MUTED),
+                        .color(muted()),
                     )
                     .on_hover_text(
                         self.detail_warning
@@ -1080,7 +1132,7 @@ impl PageEditor {
             });
             ui.spacing_mut().interact_size.y = row_height;
         } else if let Some(error) = &self.error {
-            label_trunc(ui, error, DANGER, 12.);
+            label_trunc(ui, error, danger(), 12.);
         } else {
             caption(
                 ui,
@@ -1098,8 +1150,8 @@ impl PageEditor {
         ui.painter_at(canvas).rect(
             canvas,
             8.,
-            VIEW_BG,
-            Stroke::new(1.0_f32, BORDER),
+            view_bg(),
+            Stroke::new(1.0_f32, border()),
             StrokeKind::Inside,
         );
         let viewport = canvas.shrink(PREVIEW_GUTTER);
@@ -1121,7 +1173,7 @@ impl PageEditor {
                     "No page to preview"
                 },
                 FontId::proportional(16.),
-                MUTED,
+                muted(),
             );
             return;
         }
@@ -1226,7 +1278,7 @@ impl PageEditor {
                 Align2::CENTER_CENTER,
                 text,
                 FontId::proportional(16.),
-                MUTED,
+                muted(),
             );
             return;
         };
@@ -1273,7 +1325,7 @@ impl PageEditor {
     pub fn show(&mut self, ui: &mut Ui, busy: bool, height: f32) {
         let before = ui.available_height();
         if let Some(error) = &self.preview_error {
-            label_trunc(ui, error, MUTED, 12.);
+            label_trunc(ui, error, muted(), 12.);
         }
         let error_height = (before - ui.available_height()).max(0.);
         let w = ui.available_width();
@@ -1290,8 +1342,8 @@ impl PageEditor {
             ui.painter_at(rect).rect(
                 rect,
                 12.,
-                CARD,
-                Stroke::new(1.0_f32, BORDER),
+                card_color(),
+                Stroke::new(1.0_f32, border()),
                 StrokeKind::Inside,
             );
         }
@@ -1479,16 +1531,11 @@ fn scroll_bar(
     let mut thumb = track;
     thumb.min[axis] = track.min[axis] + offset / max_offset.max(1.) * travel;
     thumb.max[axis] = thumb.min[axis] + thumb_len;
-    ui.painter()
-        .rect_filled(track, 4., Color32::from_rgb(218, 228, 232));
+    ui.painter().rect_filled(track, 4., scroll_track());
     ui.painter().rect_filled(
         thumb,
         4.,
-        blend(
-            Color32::from_rgb(143, 161, 168),
-            ACCENT,
-            motion(ui, &response, true),
-        ),
+        blend(scroll_thumb(), accent(), motion(ui, &response, true)),
     );
     offset
 }
@@ -1589,7 +1636,7 @@ fn paint_page(painter: &egui::Painter, paper: Rect, texture: &egui::TextureHandl
     painter.rect_stroke(
         paper.expand(1.),
         1.,
-        Stroke::new(1.0_f32, BORDER),
+        Stroke::new(1.0_f32, border()),
         StrokeKind::Outside,
     );
 }

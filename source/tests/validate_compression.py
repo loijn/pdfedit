@@ -49,7 +49,9 @@ bmp=root/"scan.bmp";im.save(bmp)
 alpha=root/"alpha.png";rgba=im.convert("RGBA");rgba.putalpha(128);rgba.save(alpha,compress_level=0)
 tif=root/"multi.tiff";im.save(tif,save_all=True,append_images=[im])
 imgout=root/"images";run("compress-images",imgout,png,jpg,bmp,alpha,tif)
-assert (imgout/"photo_compressed.jpg").read_bytes()==jpg.read_bytes()
+assert Image.open(imgout/"photo_compressed.jpg").tobytes()==Image.open(jpg).tobytes()
+assert Image.open(imgout/"photo_compressed.jpg").getexif()[274]==6
+assert (imgout/"photo_compressed.jpg").stat().st_size<=jpg.stat().st_size
 assert (imgout/"multi_compressed.tiff").read_bytes()==tif.read_bytes()
 for a,b in [(png,imgout/"image.v1_compressed.png"),(bmp,imgout/"scan_compressed.png"),(alpha,imgout/"alpha_compressed.png")]:
     assert b.stat().st_size<a.stat().st_size
@@ -61,7 +63,7 @@ assert (lossy/"photo_compressed.jpg").stat().st_size<jpg.stat().st_size
 assert (lossy/"image.v1_compressed.jpg").stat().st_size<png.stat().st_size
 assert Image.open(lossy/"alpha_compressed.png").tobytes()==rgba.tobytes()
 # Lossy PDF leaves original text and image geometry; no flattening.
-scan=root/"scan.pdf";doc=fitz.open();p=doc.new_page(width=600,height=400);xref=p.insert_image(p.rect,filename=str(png));doc.xref_set_key(xref,"ColorSpace","/DeviceRGB");p.insert_text((15,15),"Selectable header");doc.save(scan,deflate=False);doc.close()
+scan=root/"scan.pdf";doc=fitz.open();p=doc.new_page(width=600,height=400);xref=p.insert_image(p.rect,filename=str(png));p.insert_text((15,15),"Selectable header");doc.save(scan,deflate=False);doc.close()
 run("compress-pdf",pdfout,scan,quality=25)
 out=pdfout/"scan_compressed.pdf";assert out.stat().st_size<scan.stat().st_size
 a,b=fitz.open(scan),fitz.open(out);assert a[0].get_text()==b[0].get_text() and a[0].rect==b[0].rect

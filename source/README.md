@@ -1,7 +1,15 @@
-# Paperflow 0.8.0 — native Rust PDF, image and XML workbench
+# Paperflow 0.9.0 — native Rust PDF, image and XML workbench
 An independent Windows PDF, image and XML utility written in Rust, with a graphical app and optional command-line program. It does not use PDFsam's code, copy its interface, or require Java.
 
-## What's new in 0.8.0 — Edit, compression, and sorting
+## What's new in 0.9.0 — compression, speed and dark mode
+- Lossless JPEG entropy optimization now rewrites Huffman codes while preserving quantized coefficients, sampling, resolution, scan structure, EXIF/ICC and other application segments. Supports conventional 8-bit sequential/baseline and progressive Huffman JPEGs, including restart markers, grayscale and CMYK. Already optimized JPEGs may not shrink; malformed/unsupported, multi-picture, authenticity-marker and trailing-payload JPEGs are kept unchanged. PDF DCT image streams use the same lossless optimizer.
+- PDF compression has **Lossless**, **Balanced** and **Maximum** presets instead of a JPEG quality slider. Lossless preserves the original decoded streams and embedded image coefficients. Balanced (internal image quality 80) and Maximum (45) reduce only eligible embedded raster image detail, including simple indirect and ICCBased RGB/gray color spaces; original text, vector graphics, geometry and color-profile references remain. Stronger modes explicitly warn about artifacts. They are not target-size modes. Signed or encrypted PDFs are left unchanged when readable. For archival/signed documents retain originals.
+- Image compression keeps a separate optional quality slider; the default is lossless. PNGs, and verified BMP/PNM-to-PNG conversion, are still supported. Unsupported formats remain unchanged. The status and per-file log distinguish no-reduction cases from actual savings. Outputs are never larger than their inputs.
+- Dark mode is toggled at the bottom of the sidebar; the preference is remembered in local app settings on Windows. All app panels, text, controls, alerts and page list/preview surrounds follow the theme, while the document page itself keeps its original appearance.
+- Faster zlib backend, bounded parallel compression for batches and independent PDF streams, cached split plans and sorted page lists (recomputed only when needed), linear boolean page partitions, faster page-range membership, reduced PDF stream dictionary cloning, skipped redundant oversize-singleton serialization, and zero-copy UTF-8 XML bodies. Small split parts remain sequential after benchmarks showed thread scheduling overhead; larger independent parts use bounded parallel assembly. Existing direct JPEG/PNG image-to-PDF paths, visual fidelity, PDF selection behavior, XML validation and no-overwrite protections remain.
+- Synthetic Linux release benchmarks versus 0.8.0: eight lossless PNG compressions 0.368s → 0.166s (2.22×); mixed 56-image conversion 0.403s → 0.309s (1.31×); 60 XML merge 0.060s → 0.048s (1.25×). A synthetic 12.49 MB unoptimized JPEG shrank to 10.80 MB (13.52%) with exact decoded pixels. These are machine-specific tests, not guaranteed savings or timings for every input. Raw benchmark trials are included in source/tests/benchmark_v09_results.json.
+
+## What's new in 0.8.0 (historical) — Edit, compression, and sorting
 - The **Edit** section contains Rotate pages, Compress PDFs, and Compress images. Extract is no longer a separate GUI tool; Custom split handles page selection and the existing CLI extract command remains available.
 - Rotate now shares the detailed, zoomable page preview. The preview shows the proposed rotation on selected pages without changing the source. The page list can show rotated or unchanged pages first.
 - All Split page lists support ascending or descending page order; modes with known output boundaries can also sort by output part number, by part size, or display only part starts. Custom split also sorts kept/removed pages first. These are viewing controls only and do not reorder output. File-size split boundaries are not known before processing. A document with no outline now displays "No bookmarks detected".
@@ -133,6 +141,8 @@ The Windows renderer and additional installed image codecs were cross-compiled, 
 .\paperflow-cli.exe rotate turned.pdf 90 all input.pdf
 .\paperflow-cli.exe split-every C:\output 5 input.pdf
 .\paperflow-cli.exe compress-pdf C:\output input.pdf other.pdf
+.\paperflow-cli.exe compress-pdf C:\output --balanced input.pdf
+.\paperflow-cli.exe compress-pdf C:\output --maximum input.pdf
 .\paperflow-cli.exe compress-images C:\output --quality=70 photo.jpg picture.png
 ```
 
@@ -144,6 +154,7 @@ cargo build --release --locked --bins
 For GNU use a matching MinGW toolchain with windres on PATH (or set WINDRES to the resource compiler path) and cargo build --release --locked --target x86_64-pc-windows-gnu --bins.
 
 ## Validation
+- v0.9.0: 20 Rust tests and seven independent regression suites, including exact decoded JPEG pixel equality for baseline/progressive, all standard sampling modes and restart markers, grayscale and CMYK, EXIF, and DCT image streams inside PDFs. Real RGB ICCBased PDF image test confirms lossy preset reduces size while preserving text and geometry. Both Windows executables were cross-compiled; native Windows runtime testing is outstanding. Headless screenshots show real egui layouts.
 - v0.8.0: 19 Rust tests passed, including new page-list sorting and rotated tile mapping. Independent compression tests checked pixel/text equality, bookmarks/attachments, signed file copy, output collisions, PNG/BMP pixel equality, transparency, JPEG quality/EXIF and PDF image geometry, and unchanged TIFF. Windows binaries were cross-compiled; native Windows execution is untested.
 - v0.7.0: 17 Rust tests passed, including cropped-render alignment at high zoom, shared split grouping, clipping, cursor anchoring, and bookmark boundaries. All five independent Python regression suites also passed. Both PE files contain seven RT_ICON images and an RT_GROUP_ICON resource. Windows runtime testing remains outstanding.
 - Direct image-path tests check PNG predictor pixels, standard/progressive/grayscale JPEGs, all eight EXIF orientation matrices, metadata stripping, alpha and palette fallback, invalid inputs, and non-overwrite. A 56-row image-queue interaction test verifies ordering/removal and that the complete queue is passed to the backend. Synthetic workbench benchmarks compare the prior and current release on the same 56 JPEGs.

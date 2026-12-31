@@ -187,6 +187,7 @@ pub(super) fn main() -> Result<()> {
         return Ok(());
     }
     let mut app = Paperflow::new();
+    app.dark = args.iter().any(|s| s == "--dark");
     let mode = args.get(2).map(String::as_str).unwrap_or("merge");
     if matches!(
         mode,
@@ -206,7 +207,7 @@ pub(super) fn main() -> Result<()> {
 
         let path = PathBuf::from(args.get(5).context("Editor preview requires a PDF path")?);
         app.add_paths([path]);
-        if let Some(zoom) = args.get(6) {
+        if let Some(zoom) = args.get(6).filter(|s| s.as_str() != "--dark") {
             app.editor.mock_zoom(zoom);
         }
         app.output = if app.tool.split() {
@@ -215,7 +216,10 @@ pub(super) fn main() -> Result<()> {
             r"C:\Documents\Selected pages.pdf"
         }
         .into();
-    } else if matches!(mode, "compress-pdf" | "compress-images" | "compress-high") {
+    } else if matches!(
+        mode,
+        "compress-pdf" | "compress-pdf-max" | "compress-images" | "compress-high"
+    ) {
         app.select_tool(if mode == "compress-images" || mode == "compress-high" {
             Tool::CompressImages
         } else {
@@ -235,6 +239,9 @@ pub(super) fn main() -> Result<()> {
             })
             .collect();
         app.output = r"C:\Documents\Compressed".into();
+        if mode == "compress-pdf-max" {
+            app.pdf_compression = 2;
+        }
         if mode == "compress-high" {
             app.compression_lossy = true;
             app.compression_quality = 30;
@@ -348,6 +355,29 @@ mod tests {
             }],
             t + 0.016,
         );
+    }
+    #[test]
+    fn dark_mode_and_pdf_preset_controls() {
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let mut app = Paperflow::new();
+        frame(&mut app, &ctx, vec![], 0.0);
+        assert!(!ctx.style().visuals.dark_mode);
+        // Toggle in sidebar; theme updates on the next frame.
+        click(&mut app, &ctx, pos2(95., 690.), 0.1);
+        frame(&mut app, &ctx, vec![], 0.3);
+        assert!(app.dark && ctx.style().visuals.dark_mode);
+        assert_ne!(card_color(), Color32::WHITE);
+        app.select_tool(Tool::CompressPdf);
+        app.pdf_compression = 2;
+        assert_eq!(
+            app.compression_mode(),
+            paperflow::compress::Mode::Quality(45)
+        );
+        app.select_tool(Tool::CompressImages);
+        assert_eq!(app.compression_mode(), paperflow::compress::Mode::Lossless);
+        // Keep tests isolated even when the harness reuses a UI thread.
+        set_night(false);
     }
     #[test]
     fn xml_tool_keeps_independent_queue_and_correct_job() {

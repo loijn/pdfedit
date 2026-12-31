@@ -4,6 +4,7 @@ use crate::engine::Report;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use quick_xml::{events::Event, Reader};
 use std::{
+    borrow::Cow,
     fs,
     io::{BufWriter, Write},
     path::{Path, PathBuf},
@@ -18,7 +19,7 @@ enum Encoding {
     Utf16Be,
 }
 
-fn decode(data: &[u8]) -> Result<(String, Encoding)> {
+fn decode(data: &[u8]) -> Result<(Cow<'_, str>, Encoding)> {
     ensure!(
         !data.starts_with(&[0xff, 0xfe, 0, 0]) && !data.starts_with(&[0, 0, 0xfe, 0xff]),
         "UTF-32 XML is unsupported; convert it to UTF-8 first"
@@ -33,9 +34,10 @@ fn decode(data: &[u8]) -> Result<(String, Encoding)> {
         (data, Encoding::Utf8)
     };
     let text = match encoding {
-        Encoding::Utf8 => std::str::from_utf8(body)
-            .context("XML is not valid UTF-8; save it as UTF-8 or BOM-marked UTF-16")?
-            .to_owned(),
+        Encoding::Utf8 => Cow::Borrowed(
+            std::str::from_utf8(body)
+                .context("XML is not valid UTF-8; save it as UTF-8 or BOM-marked UTF-16")?,
+        ),
         Encoding::Utf16Le | Encoding::Utf16Be => {
             ensure!(body.len() % 2 == 0, "Incomplete UTF-16 code unit");
             let chars = body
@@ -48,12 +50,12 @@ fn decode(data: &[u8]) -> Result<(String, Encoding)> {
                     }
                 })
                 .collect::<Vec<_>>();
-            String::from_utf16(&chars).context("Invalid UTF-16 text")?
+            Cow::Owned(String::from_utf16(&chars).context("Invalid UTF-16 text")?)
         }
     };
     Ok((text, encoding))
 }
-fn validated_body(data: &[u8]) -> Result<(String, bool)> {
+fn validated_body(data: &[u8]) -> Result<(Cow<'_, str>, bool)> {
     let (text, encoding) = decode(data)?;
     let mut reader = Reader::from_str(&text);
     let mut body_start = 0;
@@ -119,7 +121,14 @@ fn validated_body(data: &[u8]) -> Result<(String, bool)> {
         roots == 1 && depth == 0,
         "Each source must have exactly one complete XML root"
     );
-    Ok((text[body_start..].to_owned(), signed))
+    let body = match text {
+        Cow::Borrowed(t) => Cow::Borrowed(&t[body_start..]),
+        Cow::Owned(mut t) => {
+            t.drain(..body_start);
+            Cow::Owned(t)
+        }
+    };
+    Ok((body, signed))
 }
 
 fn escape_attribute(s: &str) -> Result<String> {

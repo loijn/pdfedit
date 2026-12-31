@@ -1,5 +1,5 @@
 use anyhow::{anyhow, bail, ensure, Context, Result};
-use lopdf::{dictionary, Dictionary, Document, Object, ObjectId};
+use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use rayon::prelude::*;
 use std::{
     cmp::Ordering,
@@ -115,10 +115,11 @@ pub fn page_range(s: &str, count: usize) -> Result<Vec<usize>> {
     ensure!(count > 0, "PDF has no pages");
     let s = s.trim().to_ascii_lowercase();
     let mut out = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = vec![false; count];
     let mut push = |p: usize| -> Result<()> {
         ensure!((1..=count).contains(&p), "Page {p} is outside 1–{count}");
-        if seen.insert(p) {
+        if !seen[p - 1] {
+            seen[p - 1] = true;
             out.push(p - 1);
         }
         Ok(())
@@ -254,11 +255,12 @@ impl<'a> Assembler<'a> {
                     .collect::<Result<_>>()?,
             ),
             Object::Dictionary(d) => Object::Dictionary(self.dict(source, d, depth + 1)?),
-            Object::Stream(s) => {
-                let mut stream = s.clone();
-                stream.dict = self.dict(source, &s.dict, depth + 1)?;
-                Object::Stream(stream)
-            }
+            Object::Stream(s) => Object::Stream(Stream {
+                dict: self.dict(source, &s.dict, depth + 1)?,
+                content: s.content.clone(),
+                allows_compression: s.allows_compression,
+                start_position: None,
+            }),
             other => other.clone(),
         })
     }
@@ -412,7 +414,7 @@ impl<'a> Assembler<'a> {
             dictionary! {"EmbeddedFiles"=>dictionary!{"Names"=>Object::Array(names)}},
         );
         catalog.set("AF", Object::Array(associated));
-        let mut info = dictionary! {"Producer"=>Object::string_literal("Paperflow 0.8.0"),"Title"=>Object::string_literal("Merged PDF")};
+        let mut info = dictionary! {"Producer"=>Object::string_literal("Paperflow 0.9.0"),"Title"=>Object::string_literal("Merged PDF")};
         for key in [b"Author".as_slice(), b"Subject", b"Keywords"] {
             let values = sources
                 .iter()
@@ -1129,6 +1131,7 @@ pub fn run(job: Job, progress: impl Fn(String) + Sync) -> Result<Report> {
                 // Check actual serialized bytes, not an estimated page size.
                 // Binary search for a fitting contiguous interval.
                 let mut best = None;
+                let mut oversize_single = None;
                 let mut step = 1usize;
                 let mut hi = n;
                 loop {
@@ -1143,6 +1146,9 @@ pub fn run(job: Job, progress: impl Fn(String) + Sync) -> Result<Report> {
                         }
                         step = step.saturating_mul(2);
                     } else {
+                        if end == start + 1 {
+                            oversize_single = Some(data);
+                        }
                         hi = end - 1;
                         break;
                     }
@@ -1163,9 +1169,14 @@ pub fn run(job: Job, progress: impl Fn(String) + Sync) -> Result<Report> {
                 let (end, data) = if let Some(v) = best {
                     v
                 } else {
-                    let mut doc = subset(&sources, start, start + 1)?;
-                    let mut data = Vec::new();
-                    doc.save_to(&mut data)?;
+                    let data = if let Some(data) = oversize_single {
+                        data
+                    } else {
+                        let mut doc = subset(&sources, start, start + 1)?;
+                        let mut data = Vec::new();
+                        doc.save_to(&mut data)?;
+                        data
+                    };
                     report.warnings.push(format!(
                         "Page {} exceeds the requested size and was written alone.",
                         start + 1
@@ -1198,16 +1209,42 @@ pub fn run(job: Job, progress: impl Fn(String) + Sync) -> Result<Report> {
                 part_path(&output, i).display()
             );
         }
-        // Sequential output limits peak memory while preserving compressed streams.
-        for (i, w) in v.windows(2).enumerate() {
-            let path = part_path(&output, i);
-            let mut doc = subset(&sources, w[0], w[1])?;
-            let t = Instant::now();
-            save(&mut doc, &path)?;
-            report.write_time += t.elapsed();
-            report.files.push(path);
-            report.pages += w[1] - w[0];
-            progress(format!("Part {}: pages {}–{}", i + 1, w[0] + 1, w[1]));
+        // Small parts are faster sequentially (measured). Only substantial
+        // independent parts benefit from parallel assembly; cap memory use.
+        let source_bytes = std::fs::metadata(&sources[0].path)
+            .map(|m| m.len())
+            .unwrap_or(u64::MAX);
+        let average = n / (v.len() - 1).max(1);
+        if average < 32 || source_bytes > 64 * 1024 * 1024 || v.len() < 4 {
+            for (i, w) in v.windows(2).enumerate() {
+                let mut doc = subset(&sources, w[0], w[1])?;
+                let path = part_path(&output, i);
+                let t = Instant::now();
+                save(&mut doc, &path)?;
+                report.write_time += t.elapsed();
+                report.files.push(path);
+                report.pages += w[1] - w[0];
+                progress(format!("Part {}: pages {}–{}", i + 1, w[0] + 1, w[1]));
+            }
+        } else {
+            let bounds: Vec<_> = v.windows(2).map(|w| (w[0], w[1])).collect();
+            for (chunk, group) in bounds.chunks(4).enumerate() {
+                let docs: Vec<Result<Document>> = group
+                    .par_iter()
+                    .map(|&(a, b)| subset(&sources, a, b))
+                    .collect();
+                for (j, ((a, b), doc)) in group.iter().zip(docs).enumerate() {
+                    let i = chunk * 4 + j;
+                    let path = part_path(&output, i);
+                    let mut doc = doc?;
+                    let t = Instant::now();
+                    save(&mut doc, &path)?;
+                    report.write_time += t.elapsed();
+                    report.files.push(path);
+                    report.pages += b - a;
+                    progress(format!("Part {}: pages {}–{}", i + 1, a + 1, b));
+                }
+            }
         }
     }
     if let Some(mut doc) = single {

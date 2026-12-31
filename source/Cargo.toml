@@ -1,6 +1,6 @@
 [package]
 name = "paperflow"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 license = "MIT"
 description = "Native Rust PDF, image, and XML operations"
@@ -11,8 +11,9 @@ lopdf = { version = "0.38", default-features = false, features = ["rayon"] }
 rayon = "1.10"
 tempfile = "3.20"
 ttf-parser = "0.25"
-flate2 = "1.2"
+flate2 = { version = "1.2", features = ["zlib-rs"] }
 crc32fast = "1.5"
+memchr = "2"
 zune-jpeg = "0.5"
 zune-core = "0.5"
 quick-xml = "0.41"

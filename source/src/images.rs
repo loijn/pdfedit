@@ -253,7 +253,7 @@ pub fn convert(
     );
     let catalog = doc.add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages_root});
     doc.trailer.set("Root", catalog);
-    let info=doc.add_object(dictionary!{"Producer"=>Object::string_literal("Paperflow 0.8.0"),"Title"=>Object::string_literal("Images to PDF")});
+    let info=doc.add_object(dictionary!{"Producer"=>Object::string_literal("Paperflow 0.9.0"),"Title"=>Object::string_literal("Images to PDF")});
     doc.trailer.set("Info", info);
     let start = Instant::now();
     let mut tmp = NamedTempFile::new_in(parent)?;
