@@ -12,6 +12,12 @@ use tempfile::NamedTempFile;
 
 #[derive(Clone, Debug)]
 pub enum Operation {
+    CompressPdf {
+        mode: crate::compress::Mode,
+    },
+    CompressImages {
+        mode: crate::compress::Mode,
+    },
     ImagesToPdf {
         size: crate::images::PageSize,
     },
@@ -71,6 +77,7 @@ pub struct Job {
 #[derive(Debug, Default)]
 pub struct Report {
     pub xml_documents: usize,
+    pub compression: Option<crate::compress::Stats>,
     pub files: Vec<PathBuf>,
     pub pages: usize,
     pub warnings: Vec<String>,
@@ -405,7 +412,7 @@ impl<'a> Assembler<'a> {
             dictionary! {"EmbeddedFiles"=>dictionary!{"Names"=>Object::Array(names)}},
         );
         catalog.set("AF", Object::Array(associated));
-        let mut info = dictionary! {"Producer"=>Object::string_literal("Paperflow 0.7.0"),"Title"=>Object::string_literal("Merged PDF")};
+        let mut info = dictionary! {"Producer"=>Object::string_literal("Paperflow 0.8.0"),"Title"=>Object::string_literal("Merged PDF")};
         for key in [b"Author".as_slice(), b"Subject", b"Keywords"] {
             let values = sources
                 .iter()
@@ -752,11 +759,17 @@ fn outline_pages(src: &Source, level: usize) -> Result<Vec<usize>> {
     let c = src.doc.catalog()?;
     let root = resolve(
         &src.doc,
-        c.get(b"Outlines").context("PDF has no bookmarks")?,
+        c.get(b"Outlines")
+            .map_err(|_| anyhow!("No bookmarks detected"))?,
     )
     .and_then(|v| v.as_dict().ok())
     .context("Invalid bookmarks")?;
-    let mut stack = vec![(root.get(b"First")?.as_reference()?, 1usize)];
+    let mut stack = vec![(
+        root.get(b"First")
+            .map_err(|_| anyhow!("No bookmarks detected"))?
+            .as_reference()?,
+        1usize,
+    )];
     let mut seen = HashSet::new();
     let mut cuts = Vec::new();
     let indices: HashMap<_, _> = src
@@ -910,6 +923,12 @@ pub fn run(job: Job, progress: impl Fn(String) + Sync) -> Result<Report> {
         output,
         operation,
     } = job;
+    if let Operation::CompressPdf { mode } = &operation {
+        return crate::compress::run(files, output, true, *mode, progress);
+    }
+    if let Operation::CompressImages { mode } = &operation {
+        return crate::compress::run(files, output, false, *mode, progress);
+    }
     if let Operation::MergeXml { include_filenames } = &operation {
         return crate::xml_merge::merge(files, output, *include_filenames, progress);
     }
@@ -993,7 +1012,10 @@ pub fn run(job: Job, progress: impl Fn(String) + Sync) -> Result<Report> {
     let mut cuts = None;
     let mut single = None;
     match operation {
-        Operation::MergeXml { .. } | Operation::ImagesToPdf { .. } => {
+        Operation::MergeXml { .. }
+        | Operation::ImagesToPdf { .. }
+        | Operation::CompressPdf { .. }
+        | Operation::CompressImages { .. } => {
             unreachable!("Non-PDF jobs are dispatched separately")
         }
         Operation::Merge {

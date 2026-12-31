@@ -13,7 +13,7 @@ fn real_main() -> Result<()> {
         "Usage: paperflow-cli <operation> <output> [options] <input files> …; run --help",
     )?;
     if cmd == "--help" {
-        println!("paperflow-cli merge OUT [--toc] [--sort-natural] [--bookmarks] [--no-metadata] FILES…\nmerge-bookmarks OUT FILES…\nmerge-xml OUT [--sort-natural] [--no-filenames] FILES…\nimages-to-pdf OUT [--sort-natural] [--image-size] FILES…\nextract OUT PAGES FILE\nrotate OUT DEGREES PAGES FILE\nsplit-every FOLDER N FILE\nsplit-after FOLDER PAGES FILE\nsplit-bookmarks FOLDER LEVEL FILE\nsplit-size FOLDER BYTES FILE\nmix OUT FIRST_STEP SECOND_STEP REVERSE_SECOND FILE1 FILE2\nbackpages OUT REVERSE_BACK FRONT BACK\nPAGES: all, odd, even, 1,3-5,8-; REVERSE: true/false");
+        println!("paperflow-cli merge OUT [--toc] [--sort-natural] [--bookmarks] [--no-metadata] FILES…\nmerge-bookmarks OUT FILES…\nmerge-xml OUT [--sort-natural] [--no-filenames] FILES…\nimages-to-pdf OUT [--sort-natural] [--image-size] FILES…\ncompress-pdf FOLDER [--quality=10..95] FILES…\ncompress-images FOLDER [--quality=10..95] FILES…\nextract OUT PAGES FILE\nrotate OUT DEGREES PAGES FILE\nsplit-every FOLDER N FILE\nsplit-after FOLDER PAGES FILE\nsplit-bookmarks FOLDER LEVEL FILE\nsplit-size FOLDER BYTES FILE\nmix OUT FIRST_STEP SECOND_STEP REVERSE_SECOND FILE1 FILE2\nbackpages OUT REVERSE_BACK FRONT BACK\nPAGES: all, odd, even, 1,3-5,8-; REVERSE: true/false");
         return Ok(());
     }
     let output = PathBuf::from(a.next().context("Missing output path")?);
@@ -38,6 +38,12 @@ fn real_main() -> Result<()> {
         },
         "images-to-pdf" => Operation::ImagesToPdf {
             size: paperflow::images::PageSize::A4,
+        },
+        "compress-pdf" => Operation::CompressPdf {
+            mode: paperflow::compress::Mode::Lossless,
+        },
+        "compress-images" => Operation::CompressImages {
+            mode: paperflow::compress::Mode::Lossless,
         },
         "extract" => Operation::Extract { pages: next()? },
         "rotate" => Operation::Rotate {
@@ -73,6 +79,12 @@ fn real_main() -> Result<()> {
             continue;
         }
         if options {
+            if let Operation::CompressPdf { mode } | Operation::CompressImages { mode } = &mut op {
+                if let Some(q) = arg.to_str().and_then(|s| s.strip_prefix("--quality=")) {
+                    *mode = paperflow::compress::Mode::Quality(q.parse()?);
+                    continue;
+                }
+            }
             if let Operation::ImagesToPdf { size } = &mut op {
                 match arg.to_str() {
                     Some("--sort-natural") => {
@@ -148,7 +160,16 @@ fn real_main() -> Result<()> {
     for w in report.warnings {
         eprintln!("Warning: {w}")
     }
-    if report.xml_documents > 0 {
+    if let Some(stats) = report.compression.as_ref() {
+        println!(
+            "Compressed {} files, {} → {} bytes ({:.1}% saved), {:.3}s",
+            report.files.len(),
+            stats.input_bytes,
+            stats.output_bytes,
+            stats.savings(),
+            start.elapsed().as_secs_f64()
+        );
+    } else if report.xml_documents > 0 {
         println!(
             "Merged {} XML documents into one file, {:.3}s",
             report.xml_documents,

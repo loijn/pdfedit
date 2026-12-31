@@ -1,3 +1,4 @@
+pub mod compress;
 pub mod engine;
 pub mod images;
 #[cfg(windows)]

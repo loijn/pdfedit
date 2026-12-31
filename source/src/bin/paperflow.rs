@@ -41,7 +41,8 @@ enum Tool {
     SplitAfter,
     SplitBookmarks,
     SplitSize,
-    Extract,
+    CompressPdf,
+    CompressImages,
     Rotate,
     Mix,
     BackPages,
@@ -177,19 +178,33 @@ impl Tool {
                 option_default: false,
                 needs: "Add exactly one PDF",
             },
-            Extract => ToolInfo {
-                name: "Extract pages",
-                heading: "Extract pages",
-                description: "Select or reorder pages into a new PDF.",
-                run: "Extract pages",
-                first: "Page selection",
-                first_hint: "All, odd, even, or ranges like 1,3-5.",
-                first_default: "all",
+            CompressPdf => ToolInfo {
+                name: "Compress PDFs",
+                heading: "Compress PDFs",
+                description: "Reduce file size while retaining original pages and text.",
+                run: "Compress PDFs",
+                first: "",
+                first_hint: "",
+                first_default: "",
                 second: "",
                 second_default: "",
                 option: "",
                 option_default: false,
-                needs: "Add exactly one PDF",
+                needs: "Add one or more PDFs",
+            },
+            CompressImages => ToolInfo {
+                name: "Compress images",
+                heading: "Compress images",
+                description: "Optimize image files in batches without changing their dimensions.",
+                run: "Compress images",
+                first: "",
+                first_hint: "",
+                first_default: "",
+                second: "",
+                second_default: "",
+                option: "",
+                option_default: false,
+                needs: "Add one or more images",
             },
             Rotate => ToolInfo {
                 name: "Rotate pages",
@@ -239,10 +254,23 @@ impl Tool {
         self == Self::ImagesPdf
     }
     fn editor(self) -> bool {
-        self == Self::CustomSplit || self.split()
+        self == Self::CustomSplit || self == Self::Rotate || self.split()
+    }
+    fn compression(self) -> bool {
+        matches!(self, Self::CompressPdf | Self::CompressImages)
+    }
+    fn image_input(self) -> bool {
+        self.images() || self == Self::CompressImages
+    }
+    fn output_folder(self) -> bool {
+        self.split() || self.compression()
     }
     fn slot(self) -> usize {
-        if self.xml() {
+        if self == Self::CompressPdf {
+            4
+        } else if self == Self::CompressImages {
+            5
+        } else if self.xml() {
             1
         } else if self.images() {
             2
@@ -253,7 +281,7 @@ impl Tool {
         }
     }
     fn accepts(self, path: &Path) -> bool {
-        if self.images() {
+        if self.image_input() {
             // The Windows decoder can also handle installed codec formats.
             return path.extension().is_some_and(|e| {
                 paperflow::images::EXTENSIONS
@@ -278,7 +306,7 @@ impl Tool {
         }
     }
     fn file_type(self) -> &'static str {
-        if self.images() {
+        if self.image_input() {
             "image"
         } else if self.xml() {
             "XML"
@@ -294,7 +322,11 @@ impl Tool {
     }
     fn count_valid(self, n: usize) -> bool {
         match self {
-            Self::Merge | Self::MergeXml | Self::ImagesPdf => n > 0,
+            Self::Merge
+            | Self::MergeXml
+            | Self::ImagesPdf
+            | Self::CompressPdf
+            | Self::CompressImages => n > 0,
             Self::Mix | Self::BackPages => n == 2,
             _ => n == 1,
         }
@@ -688,11 +720,14 @@ fn glyph(p: &egui::Painter, c: egui::Pos2, t: Tool, color: Color32) {
             line(0., 4., 0., -4.);
             line(4., 4., 4., -1.);
         }
-        Tool::Extract => {
-            box_at(-7., -8., 11., 16.);
-            line(-1., 0., 8., 0.);
-            line(5., -3., 8., 0.);
-            line(8., 0., 5., 3.);
+        Tool::CompressPdf | Tool::CompressImages => {
+            box_at(-8., -8., 16., 16.);
+            line(-5., -5., -1., -1.);
+            line(-5., -1., -1., -1.);
+            line(-1., -5., -1., -1.);
+            line(5., 5., 1., 1.);
+            line(5., 1., 1., 1.);
+            line(1., 5., 1., 1.);
         }
         Tool::Rotate => {
             let pts = (0..=25)
@@ -734,7 +769,9 @@ enum Phase {
 struct Paperflow {
     tool: Tool,
     files: Vec<FileEntry>,
-    saved_queues: [Vec<FileEntry>; 4],
+    saved_queues: [Vec<FileEntry>; 6],
+    compression_lossy: bool,
+    compression_quality: u8,
     image_auto_sort: bool,
     image_size: paperflow::images::PageSize,
     editor: PageEditor,
@@ -765,6 +802,8 @@ impl Paperflow {
             files: Vec::new(),
             saved_queues: std::array::from_fn(|_| Vec::new()),
             image_auto_sort: true,
+            compression_lossy: false,
+            compression_quality: 80,
             image_size: paperflow::images::PageSize::A4,
             editor: PageEditor::default(),
             xml_auto_sort: true,
@@ -800,12 +839,16 @@ impl Paperflow {
             self.files = std::mem::take(&mut self.saved_queues[t.slot()]);
         }
         self.tool = t;
+        if t.compression() {
+            self.compression_lossy = false;
+        }
         self.first = i.first_default.into();
         self.second = i.second_default.into();
         self.option = i.option_default;
         if (t == Tool::Merge && self.auto_sort)
             || (t.xml() && self.xml_auto_sort)
             || (t.images() && self.image_auto_sort)
+            || t.compression()
         {
             self.sort_files();
         }
@@ -820,7 +863,7 @@ impl Paperflow {
         }
         if let Some(f) = self.files.first() {
             let parent = f.path.parent().unwrap_or(Path::new("."));
-            let path = if self.tool.split() {
+            let path = if self.tool.output_folder() {
                 parent.to_owned()
             } else {
                 let stem = f.path.file_stem().unwrap_or_default().to_string_lossy();
@@ -866,6 +909,7 @@ impl Paperflow {
         if (self.tool == Tool::Merge && self.auto_sort)
             || (self.tool.xml() && self.xml_auto_sort)
             || (self.tool.images() && self.image_auto_sort)
+            || self.tool.compression()
         {
             self.sort_files();
         }
@@ -881,7 +925,7 @@ impl Paperflow {
     fn add_dialog(&mut self) {
         let mut dialog =
             rfd::FileDialog::new().set_title(format!("Add {} files", self.tool.file_type()));
-        if self.tool.images() {
+        if self.tool.image_input() {
             dialog = dialog
                 .add_filter("Image files", paperflow::images::EXTENSIONS)
                 .add_filter("All files", &["*"]);
@@ -908,7 +952,7 @@ impl Paperflow {
     }
     #[cfg(windows)]
     fn output_dialog(&mut self) {
-        let dlg = rfd::FileDialog::new().set_title(if self.tool.split() {
+        let dlg = rfd::FileDialog::new().set_title(if self.tool.output_folder() {
             "Choose output folder"
         } else {
             if self.tool.xml() {
@@ -917,7 +961,7 @@ impl Paperflow {
                 "Save output PDF"
             }
         });
-        let path = if self.tool.split() {
+        let path = if self.tool.output_folder() {
             dlg.pick_folder()
         } else {
             let mut dlg = dlg.add_filter(
@@ -947,6 +991,13 @@ impl Paperflow {
         self.logs.push(
             "Enter an output path directly; the Windows build includes native file dialogs.".into(),
         );
+    }
+    fn compression_mode(&self) -> paperflow::compress::Mode {
+        if self.compression_lossy {
+            paperflow::compress::Mode::Quality(self.compression_quality)
+        } else {
+            paperflow::compress::Mode::Lossless
+        }
     }
     fn job(&self) -> Result<Job> {
         anyhow::ensure!(
@@ -1000,13 +1051,21 @@ impl Paperflow {
                     bytes: (mb * 1048576.0) as u64,
                 }
             }
-            Tool::Extract => Operation::Extract {
-                pages: self.first.clone(),
+            Tool::CompressPdf => Operation::CompressPdf {
+                mode: self.compression_mode(),
             },
-            Tool::Rotate => Operation::Rotate {
-                pages: self.first.clone(),
-                degrees: self.second.parse()?,
+            Tool::CompressImages => Operation::CompressImages {
+                mode: self.compression_mode(),
             },
+            Tool::Rotate => {
+                if self.editor.count() > 0 {
+                    engine::page_range(&self.first, self.editor.count())?;
+                }
+                Operation::Rotate {
+                    pages: self.first.clone(),
+                    degrees: self.second.parse()?,
+                }
+            }
             Tool::Mix => Operation::Mix {
                 first_step: positive(&self.first)?,
                 second_step: positive(&self.second)?,
@@ -1018,7 +1077,7 @@ impl Paperflow {
         };
         anyhow::ensure!(!self.output.trim().is_empty(), "Choose an output location");
         let mut output = PathBuf::from(self.output.trim().trim_matches('"'));
-        if !self.tool.split() && output.extension().is_none() {
+        if !self.tool.output_folder() && output.extension().is_none() {
             output.set_extension(self.tool.extension());
         }
         if self.tool.xml() {
@@ -1088,7 +1147,22 @@ impl Paperflow {
                     for w in r.warnings {
                         self.logs.push(format!("Warning: {w}"));
                     }
-                    if r.xml_documents > 0 {
+                    let compression_summary = r.compression.as_ref().map(|stats| {
+                        let summary = format!(
+                            "{} → {} · {:.1}% saved",
+                            human_size(stats.input_bytes),
+                            human_size(stats.output_bytes),
+                            stats.savings()
+                        );
+                        self.logs.push(format!(
+                            "Done: {summary} · {} file(s) unchanged · {:.3}s",
+                            stats.unchanged, secs
+                        ));
+                        summary
+                    });
+                    if compression_summary.is_some() {
+                        // The per-file results and total savings are already logged.
+                    } else if r.xml_documents > 0 {
                         self.logs.push(format!(
                             "Done: {} XML files merged into one in {:.3}s",
                             r.xml_documents, secs
@@ -1109,16 +1183,20 @@ impl Paperflow {
                     self.last_folder = r.files.first().and_then(|p| p.parent()).map(Path::to_owned);
                     self.last_files = r.files;
                     self.phase = Phase::Finished;
-                    self.status = format!(
-                        "{} {} ready · {:.3}s",
-                        self.last_files.len(),
-                        if self.phase_output_type {
-                            "XML file"
-                        } else {
-                            "PDF(s)"
-                        },
-                        secs
-                    );
+                    self.status = if let Some(summary) = compression_summary {
+                        format!("{} file(s) · {}", self.last_files.len(), summary)
+                    } else {
+                        format!(
+                            "{} {} ready · {:.3}s",
+                            self.last_files.len(),
+                            if self.phase_output_type {
+                                "XML file"
+                            } else {
+                                "PDF(s)"
+                            },
+                            secs
+                        )
+                    };
                     self.rx = None;
                 }
                 Worker::Done(Err(e), _) => {
@@ -1142,8 +1220,17 @@ impl Paperflow {
         }
     }
     fn nav_item(&mut self, ui: &mut Ui, t: Tool) {
-        let (r, response) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 31.0), Sense::click());
+        let (r, response) = ui.allocate_exact_size(
+            vec2(
+                ui.available_width(),
+                if ui.ctx().screen_rect().height() < 700.0 {
+                    27.0
+                } else {
+                    31.0
+                },
+            ),
+            Sense::click(),
+        );
         let selected = self.tool == t;
         let hover = motion(ui, &response, !self.busy());
         let press = press_motion(ui, &response, !self.busy());
@@ -1185,8 +1272,9 @@ impl Paperflow {
                     .inner_margin(Margin::symmetric(14, 20)),
             )
             .show(ctx, |ui| {
-                if ctx.screen_rect().height() < 700. {
-                    ui.spacing_mut().item_spacing.y = 5.;
+                let compact = ctx.screen_rect().height() < 700.;
+                if compact {
+                    ui.spacing_mut().item_spacing.y = 4.;
                 }
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(36., 36.), Sense::hover());
@@ -1198,7 +1286,7 @@ impl Paperflow {
                             .color(Color32::WHITE),
                     );
                 });
-                ui.add_space(12.0);
+                ui.add_space(if compact { 7.0 } else { 12.0 });
                 for (group, tools) in [
                     (
                         "ORGANIZE",
@@ -1220,9 +1308,12 @@ impl Paperflow {
                             Tool::SplitSize,
                         ][..],
                     ),
-                    ("EDIT PAGES", &[Tool::Extract, Tool::Rotate][..]),
+                    (
+                        "EDIT",
+                        &[Tool::Rotate, Tool::CompressPdf, Tool::CompressImages][..],
+                    ),
                 ] {
-                    ui.add_space(4.0);
+                    ui.add_space(if compact { 2.0 } else { 4.0 });
                     ui.label(RichText::new(group).size(11.5).strong().color(NAV_MUTED));
                     ui.add_space(3.0);
                     ui.scope(|ui| {
@@ -1231,7 +1322,7 @@ impl Paperflow {
                             self.nav_item(ui, *t)
                         }
                     });
-                    ui.add_space(6.0);
+                    ui.add_space(if compact { 3.0 } else { 6.0 });
                 }
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     ui.label(
@@ -1332,7 +1423,7 @@ impl Paperflow {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if primary(
                         ui,
-                        if self.tool.images() {
+                        if self.tool.image_input() {
                             "+ Add images"
                         } else if self.tool.xml() {
                             "+ Add XMLs"
@@ -1400,7 +1491,7 @@ impl Paperflow {
                 ui.painter().text(
                     c + vec2(0., 2.),
                     Align2::CENTER_CENTER,
-                    if self.tool.images() {
+                    if self.tool.image_input() {
                         "Drop images here"
                     } else if self.tool.xml() {
                         "Drop XML files here"
@@ -1422,7 +1513,14 @@ impl Paperflow {
                     self.add_dialog();
                 }
             } else {
-                caption(ui, "Files are processed from top to bottom.");
+                caption(
+                    ui,
+                    if self.tool.compression() {
+                        "Each file is compressed separately."
+                    } else {
+                        "Files are processed from top to bottom."
+                    },
+                );
                 let mut command = None;
                 ScrollArea::vertical()
                     .id_salt("file-queue")
@@ -1540,7 +1638,7 @@ impl Paperflow {
         let info = self.tool.info();
         card().show(ui,|ui|{
             ui.set_width(width-36.0);ui.set_min_height(292.0);
-            if self.tool==Tool::Merge || self.tool.xml() || self.tool.images() {
+            if self.tool==Tool::Merge || self.tool.xml() || self.tool.images() || self.tool.compression() {
                 ui.spacing_mut().interact_size.y=24.0;
                 ui.spacing_mut().item_spacing.y=5.0;
             }
@@ -1559,7 +1657,29 @@ impl Paperflow {
                     }else{ui.add_sized(vec2(ui.available_width(),33.0),TextEdit::singleline(&mut self.second).margin(Margin::symmetric(8,6)));}
                     ui.add_space(7.0);
                 }
-                if self.tool.images(){
+                if self.tool.compression(){
+                    ui.label(RichText::new("Compression mode").strong());
+                    ui.horizontal(|ui|{
+                        if animated_choice(ui,!self.compression_lossy,"Lossless"){self.compression_lossy=false;}
+                        if animated_choice(ui,self.compression_lossy,"JPEG quality"){self.compression_lossy=true;}
+                    });
+                    if self.compression_lossy {
+                        ui.add_space(5.);
+                        ui.horizontal(|ui|{
+                            ui.label(RichText::new("Quality").strong());
+                            ui.add(egui::Slider::new(&mut self.compression_quality,10..=95).suffix("%").show_value(true));
+                        });
+                        caption(ui,"Lower quality = stronger compression. This is not a target size.");
+                        let high=self.compression_quality<=45;
+                        let message=if high{"High compression: visible artifacts and reduced text legibility are likely."} else if self.compression_quality<=70{"Warning: artifacts may be visible, especially on text and fine lines."}else{"Lossy: image detail may be altered even at high quality."};
+                        Frame::new().fill(Color32::from_rgb(255,246,231)).stroke(Stroke::new(1_f32,Color32::from_rgb(231,195,154))).corner_radius(8).inner_margin(Margin::same(8)).show(ui,|ui|{
+                            ui.label(RichText::new(message).color(if high{DANGER}else{Color32::from_rgb(128,78,22)}).size(12.5).strong());
+                        });
+                    }else{
+                        ui.label(RichText::new("No additional image artifacts").color(ACCENT).size(12.5).strong());
+                        caption(ui,"If a smaller result is not possible, keep the original bytes.");
+                    }
+                }else if self.tool.images(){
                     ui.label(RichText::new("Page size").strong());
                     ui.horizontal(|ui|{
                         if animated_choice(ui,self.image_size==paperflow::images::PageSize::A4,"A4"){self.image_size=paperflow::images::PageSize::A4;}
@@ -1594,6 +1714,12 @@ impl Paperflow {
                 caption(ui,"First frame of animated or multi-image files. Common formats are built in; others depend on Windows codecs.");
                 ui.add_space(4.0);
             }
+            if self.tool.compression(){
+                ui.add_space(3.);
+                caption(ui,if self.tool==Tool::CompressPdf {"Optimizes PDF streams and duplicate images. JPEG quality affects eligible embedded images only. Signatures and encrypted PDFs are left unchanged."}else{"PNG lossless optimization; BMP/PNM may convert to PNG. JPEG quality recompresses eligible JPEGs and opaque 8-bit PNGs. Other formats are copied unchanged. Converted files may lose format-specific metadata."});
+                ui.add_space(4.);
+                caption(ui,"Every output is no larger than its source.");
+            }
             if self.tool==Tool::BackPages{caption(ui,"The first PDF contains the front pages. The second PDF contains the corresponding backs.");}
             ui.separator();ui.add_space(5.0);
             let valid=self.tool.count_valid(self.files.len());
@@ -1610,7 +1736,7 @@ impl Paperflow {
             ui.set_width(ui.available_width());
             heading(ui, "Output");
             ui.label(
-                RichText::new(if self.tool.split() {
+                RichText::new(if self.tool.output_folder() {
                     "Destination folder"
                 } else {
                     if self.tool.xml() {
@@ -1629,8 +1755,8 @@ impl Paperflow {
                         vec2((avail - 116.0).max(100.), 37.0),
                         TextEdit::singleline(&mut self.output)
                             .margin(Margin::symmetric(8, 8))
-                            .hint_text(if self.tool.split() {
-                                "Choose a folder for the split PDFs"
+                            .hint_text(if self.tool.output_folder() {
+                                "Choose an output folder"
                             } else {
                                 "Choose a new output file"
                             }),
@@ -1644,6 +1770,11 @@ impl Paperflow {
                 caption(
                     ui,
                     "Numbered PDF parts are written into the selected folder.",
+                );
+            } else if self.tool.compression() {
+                caption(
+                    ui,
+                    "Separate files with _compressed suffixes are saved here.",
                 );
             }
         });
@@ -1749,7 +1880,7 @@ impl Paperflow {
         self.editor
             .sync(self.files.first().map(|f| f.path.as_path()), ctx);
         self.editor.poll(ctx);
-        if self.tool.split() {
+        if self.tool.split() || self.tool == Tool::Rotate {
             let info = self.tool.info();
             Frame::new()
                 .fill(CARD)
@@ -1767,15 +1898,33 @@ impl Paperflow {
                                     .margin(Margin::symmetric(8, 5)),
                             );
                         });
-                        ui.add(
-                            egui::Label::new(RichText::new(info.first_hint).size(12.).color(MUTED))
+                        if self.tool == Tool::Rotate {
+                            ui.add_enabled_ui(!self.busy(), |ui| {
+                                ui.label(RichText::new("Clockwise").size(12.).color(MUTED));
+                                for a in ["90", "180", "270"] {
+                                    if animated_choice(ui, self.second == a, &format!("{a}°")) {
+                                        self.second = a.into();
+                                    }
+                                }
+                            });
+                        } else {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(info.first_hint).size(12.).color(MUTED),
+                                )
                                 .truncate(),
-                        )
-                        .on_hover_text(info.first_hint);
+                            )
+                            .on_hover_text(info.first_hint);
+                        }
                     });
                 });
         }
-        self.editor.configure(self.tool, &self.first, ctx);
+        if self.tool == Tool::Rotate {
+            self.editor
+                .configure_rotation(&self.first, self.second.parse().unwrap_or(90), ctx);
+        } else {
+            self.editor.configure(self.tool, &self.first, ctx);
+        }
         let height = (ui.available_height() - 44. - ui.spacing().item_spacing.y).max(1.);
         self.editor.show(ui, self.phase == Phase::Running, height);
         ui.horizontal(|ui| {

@@ -1,5 +1,14 @@
-# Paperflow 0.7.0 — native Rust PDF, image and XML workbench
+# Paperflow 0.8.0 — native Rust PDF, image and XML workbench
 An independent Windows PDF, image and XML utility written in Rust, with a graphical app and optional command-line program. It does not use PDFsam's code, copy its interface, or require Java.
+
+## What's new in 0.8.0 — Edit, compression, and sorting
+- The **Edit** section contains Rotate pages, Compress PDFs, and Compress images. Extract is no longer a separate GUI tool; Custom split handles page selection and the existing CLI extract command remains available.
+- Rotate now shares the detailed, zoomable page preview. The preview shows the proposed rotation on selected pages without changing the source. The page list can show rotated or unchanged pages first.
+- All Split page lists support ascending or descending page order; modes with known output boundaries can also sort by output part number, by part size, or display only part starts. Custom split also sorts kept/removed pages first. These are viewing controls only and do not reorder output. File-size split boundaries are not known before processing. A document with no outline now displays "No bookmarks detected".
+- Batch compression writes each output separately with a _compressed suffix, adding a number if that filename exists. Originals remain untouched. If an optimized result is not smaller, the original bytes are copied instead. The activity log shows sizes and savings.
+- **Lossless (default):** PDF stream recompression and deduplication of identical image streams without rasterizing pages; signed or encrypted PDFs are left untouched. PNG is recompressed while preserving pixels and ancillary chunks. BMP/PNM may convert to PNG only after pixel/depth verification. Other image formats, including JPEG and TIFF, are copied unchanged when no supported lossless optimization is available.
+- **JPEG quality (optional):** optimizes eligible JPEGs, opaque 8-bit PNGs and eligible simple embedded PDF images. Text and vector content are not converted to images. The quality setting is not a target file size; lower quality permits stronger compression, with artifact/legibility warnings at aggressive settings. Transparent/animated PNGs fall back to lossless, and unsupported cases are copied unchanged. Format conversion may change format-specific metadata. Signed files should be retained as originals.
+- Compression is limited to 512 MiB input files, with bounded 128 MiB stream inflation; larger or unsupported streams are not aggressively recompressed. File sizes and savings vary.
 
 ## What's new in 0.7.0 — high-detail previews and animated controls
 - The preview now starts with a modest whole-page bitmap, then independently renders only the visible areas directly from the original PDF. Detail tiles are at most 512 physical pixels per edge, with a two-pixel bleed to avoid seams. Native Windows renders each tile at 3× the physical resolution per axis, resolves it with 3×3 area sampling, and displays it on the aligned physical-pixel grid without additional texture filtering. If 3× fails, it retries at 2× and then 1×. No giant zoom-level page bitmap is needed.
@@ -68,8 +77,8 @@ An independent Windows PDF, image and XML utility written in Rust, with a graphi
 ## Run on Windows 10/11 x64
 1. Extract the release ZIP normally.
 2. Open **paperflow.exe**.
-3. Select a PDF operation, Custom split, Images to PDF, or Merge XML. Add matching files or drag them into the window, and verify the queue order.
-4. Select a new output PDF or XML, or an existing folder for splits. Use an empty folder for split jobs.
+3. Select a PDF operation, Custom split, Images to PDF, Merge XML, or compression. Add matching files or drag them into the window, and verify the queue order.
+4. Select a new output PDF or XML, or an existing folder for splits or compression. Use an empty folder for split jobs.
 5. Click the operation button. Open output opens the destination folder; consult the activity log for details.
 No installer, Java, account, network connection or background service is required. The executable is unsigned and uses OpenGL with the system graphics driver.
 
@@ -79,8 +88,9 @@ No installer, Java, account, network connection or background service is require
 - Merge XML: combine complete XML documents beneath a single root, optionally labeling sources with filenames.
 - Merge: concatenate PDFs, with natural sort, table of contents, bookmarks and metadata options.
 - Split every N pages, split after listed pages, split at an outline level, or split by maximum serialized size (MiB). A single page exceeding the requested maximum remains a whole page and produces a warning.
-- Extract: supports ordered, deduplicated ranges such as all, odd, even, 1,3-5,8-, and descending ranges like 5-2.
-- Rotate: alters page rotation without rasterization.
+- Extract (CLI only): supports ordered, deduplicated ranges such as all, odd, even, 1,3-5,8-, and descending ranges like 5-2.
+- Rotate: previews and alters page rotation without rasterization.
+- Compress PDFs / Compress images: batch lossless optimization or optional JPEG-quality compression.
 - Alternate mix: interleave groups of pages from two PDFs, optionally reverse the second, and retain remaining pages.
 - Insert back pages: interleave equal-length front/back scan PDFs, optionally reversing the backs.
 
@@ -122,6 +132,8 @@ The Windows renderer and additional installed image codecs were cross-compiled, 
 .\paperflow-cli.exe extract selected.pdf "1,3-5" input.pdf
 .\paperflow-cli.exe rotate turned.pdf 90 all input.pdf
 .\paperflow-cli.exe split-every C:\output 5 input.pdf
+.\paperflow-cli.exe compress-pdf C:\output input.pdf other.pdf
+.\paperflow-cli.exe compress-images C:\output --quality=70 photo.jpg picture.png
 ```
 
 ## Build from source
@@ -132,6 +144,7 @@ cargo build --release --locked --bins
 For GNU use a matching MinGW toolchain with windres on PATH (or set WINDRES to the resource compiler path) and cargo build --release --locked --target x86_64-pc-windows-gnu --bins.
 
 ## Validation
+- v0.8.0: 19 Rust tests passed, including new page-list sorting and rotated tile mapping. Independent compression tests checked pixel/text equality, bookmarks/attachments, signed file copy, output collisions, PNG/BMP pixel equality, transparency, JPEG quality/EXIF and PDF image geometry, and unchanged TIFF. Windows binaries were cross-compiled; native Windows execution is untested.
 - v0.7.0: 17 Rust tests passed, including cropped-render alignment at high zoom, shared split grouping, clipping, cursor anchoring, and bookmark boundaries. All five independent Python regression suites also passed. Both PE files contain seven RT_ICON images and an RT_GROUP_ICON resource. Windows runtime testing remains outstanding.
 - Direct image-path tests check PNG predictor pixels, standard/progressive/grayscale JPEGs, all eight EXIF orientation matrices, metadata stripping, alpha and palette fallback, invalid inputs, and non-overwrite. A 56-row image-queue interaction test verifies ordering/removal and that the complete queue is passed to the backend. Synthetic workbench benchmarks compare the prior and current release on the same 56 JPEGs.
 - Independent image conversion tests: JPEG, PNG, BMP, TIFF, ICO, PPM and TGA, pixel colors, alpha compositing, EXIF rotation, A4/image-size page dimensions, natural ordering, invalid input and non-overwrite. The selected-page regression test checks original selectable text and rendered page equality. GUI tests exercise page selection, queue reordering, navigation and XML queue independence.

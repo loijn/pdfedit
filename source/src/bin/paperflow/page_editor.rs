@@ -42,6 +42,73 @@ const TILE_EDGE: u32 = 512;
 struct DetailKey {
     page: usize,
     region: Region,
+    rotation: u8,
+}
+impl DetailKey {
+    fn source_region(self) -> Region {
+        let Region {
+            full: [w, h],
+            origin: [x, y],
+            size: [tw, th],
+        } = self.region;
+        match self.rotation % 4 {
+            1 => Region {
+                full: [h, w],
+                origin: [y, w - x - tw],
+                size: [th, tw],
+            },
+            2 => Region {
+                full: [w, h],
+                origin: [w - x - tw, h - y - th],
+                size: [tw, th],
+            },
+            3 => Region {
+                full: [h, w],
+                origin: [h - y - th, x],
+                size: [th, tw],
+            },
+            _ => self.region,
+        }
+    }
+    fn render(self, r: &paperflow::preview_pdf::Renderer) -> Result<image::RgbaImage> {
+        let im = r.render_region(self.page, self.source_region())?;
+        Ok(match self.rotation % 4 {
+            1 => image::imageops::rotate90(&im),
+            2 => image::imageops::rotate180(&im),
+            3 => image::imageops::rotate270(&im),
+            _ => im,
+        })
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum ListOrder {
+    #[default]
+    PageAsc,
+    PageDesc,
+    PartAsc,
+    PartDesc,
+    LargestPart,
+    SmallestPart,
+    PartStarts,
+    KeptFirst,
+    RemovedFirst,
+    RotatedFirst,
+}
+impl ListOrder {
+    fn label(self) -> &'static str {
+        match self {
+            Self::PageAsc => "Page ↑",
+            Self::PageDesc => "Page ↓",
+            Self::PartAsc => "Part ↑",
+            Self::PartDesc => "Part ↓",
+            Self::LargestPart => "Largest part",
+            Self::SmallestPart => "Smallest part",
+            Self::PartStarts => "Part starts only",
+            Self::KeptFirst => "Kept first",
+            Self::RemovedFirst => "Removed first",
+            Self::RotatedFirst => "Rotated first",
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RenderRequest {
@@ -129,6 +196,9 @@ pub(super) struct PageEditor {
     #[cfg(not(windows))]
     mock_regions: Vec<DetailKey>,
     mode: Option<Tool>,
+    list_order: ListOrder,
+    rotate_flags: Vec<bool>,
+    quarter_turns: u8,
     parts: Vec<usize>,
     plan_message: String,
     bookmark_rx: Option<Receiver<(usize, Result<Vec<usize>, String>)>>,
@@ -255,7 +325,7 @@ impl PageEditor {
                         if key.page >= n {
                             continue;
                         }
-                        match renderer.render_region(key.page, key.region) {
+                        match key.render(&renderer) {
                             Ok(image) => Event::Detail(key, image),
                             Err(e) => Event::DetailFailed(
                                 key,
@@ -363,11 +433,16 @@ impl PageEditor {
         self.mode.unwrap_or(Tool::CustomSplit) == Tool::CustomSplit
     }
     pub(super) fn configure(&mut self, mode: Tool, setting: &str, ctx: &egui::Context) {
+        if self.mode != Some(mode)
+            && !matches!(self.list_order, ListOrder::PageAsc | ListOrder::PageDesc)
+        {
+            self.list_order = ListOrder::PageAsc;
+        }
         self.mode = Some(mode);
         self.parts.clear();
         self.plan_message.clear();
         let n = self.count();
-        if n == 0 || self.custom() {
+        if n == 0 || self.custom() || mode == Tool::Rotate {
             return;
         }
         let positive = || setting.trim().parse::<usize>().ok().filter(|v| *v > 0);
@@ -402,7 +477,15 @@ impl PageEditor {
                     match result {
                         Ok(cuts) => Some(cuts.clone()),
                         Err(e) => {
-                            self.plan_message = e.clone();
+                            self.plan_message = if e.contains("No bookmarks detected")
+                                || e.contains("PDF has no bookmarks")
+                            {
+                                "No bookmarks detected".into()
+                            } else if e.contains("No local page destinations") {
+                                "No bookmarks at this level".into()
+                            } else {
+                                "Could not read bookmarks".into()
+                            };
                             return;
                         }
                     }
@@ -440,9 +523,98 @@ impl PageEditor {
             self.plan_message = "Enter valid split settings.".into();
         }
     }
+    pub(super) fn configure_rotation(&mut self, range: &str, degrees: i64, ctx: &egui::Context) {
+        let previous = self.rotation(self.selected);
+        self.configure(Tool::Rotate, range, ctx);
+        self.quarter_turns = (degrees.rem_euclid(360) / 90) as u8;
+        self.rotate_flags = vec![false; self.count()];
+        if self.count() > 0 {
+            match engine::page_range(range, self.count()) {
+                Ok(indices) => {
+                    for &i in &indices {
+                        self.rotate_flags[i] = true;
+                    }
+                    self.plan_message = format!("{} pages to rotate", indices.len());
+                }
+                Err(_) => self.plan_message = "Enter a valid page selection".into(),
+            }
+        }
+        if self.rotation(self.selected) != previous {
+            self.pan = Vec2::ZERO;
+            self.scroll_grab = [None; 2];
+            self.detail_warning = None;
+            self.settle_until = 0.;
+        }
+    }
+    fn rotation(&self, i: usize) -> u8 {
+        if self.mode == Some(Tool::Rotate) && self.rotate_flags.get(i).copied().unwrap_or(false) {
+            self.quarter_turns
+        } else {
+            0
+        }
+    }
+    fn allowed_orders(&self) -> Vec<ListOrder> {
+        let mut result = vec![ListOrder::PageAsc, ListOrder::PageDesc];
+        if !self.parts.is_empty() {
+            result.extend([
+                ListOrder::PartAsc,
+                ListOrder::PartDesc,
+                ListOrder::LargestPart,
+                ListOrder::SmallestPart,
+                ListOrder::PartStarts,
+            ]);
+        } else if self.custom() {
+            result.extend([ListOrder::KeptFirst, ListOrder::RemovedFirst]);
+        } else if self.mode == Some(Tool::Rotate) {
+            result.push(ListOrder::RotatedFirst);
+        }
+        result
+    }
+    fn ordered_pages(&self) -> Vec<usize> {
+        let mut pages = (0..self.count()).collect::<Vec<_>>();
+        match self.list_order {
+            ListOrder::PageAsc | ListOrder::PartAsc => {}
+            ListOrder::PageDesc => pages.reverse(),
+            ListOrder::PartDesc if !self.parts.is_empty() => {
+                pages.sort_by_key(|&i| (std::cmp::Reverse(self.parts[i]), i))
+            }
+            ListOrder::LargestPart | ListOrder::SmallestPart if !self.parts.is_empty() => {
+                let mut sizes = vec![0; self.parts.iter().copied().max().unwrap_or(0) + 1];
+                for &p in &self.parts {
+                    sizes[p] += 1;
+                }
+                pages.sort_by_key(|&i| {
+                    (
+                        if self.list_order == ListOrder::LargestPart {
+                            usize::MAX - sizes[self.parts[i]]
+                        } else {
+                            sizes[self.parts[i]]
+                        },
+                        self.parts[i],
+                        i,
+                    )
+                });
+            }
+            ListOrder::PartStarts if !self.parts.is_empty() => {
+                pages.retain(|&i| i == 0 || self.parts[i] != self.parts[i - 1])
+            }
+            ListOrder::KeptFirst => pages.sort_by_key(|&i| (!self.kept[i], i)),
+            ListOrder::RemovedFirst => pages.sort_by_key(|&i| (self.kept[i], i)),
+            ListOrder::RotatedFirst => pages.sort_by_key(|&i| (self.rotation(i) == 0, i)),
+            _ => {}
+        }
+        pages
+    }
     fn page_status(&self, i: usize) -> String {
         if self.custom() {
             if self.kept[i] { "Keep" } else { "Remove" }.into()
+        } else if self.mode == Some(Tool::Rotate) {
+            let a = self.rotation(i);
+            if a > 0 {
+                format!("{}°", a as u16 * 90)
+            } else {
+                "Unchanged".into()
+            }
         } else if let Some(part) = self.parts.get(i) {
             format!("Part {part}")
         } else {
@@ -724,6 +896,29 @@ impl PageEditor {
             .size(12.)
             .color(MUTED),
         );
+        let allowed = self.allowed_orders();
+        if !allowed.contains(&self.list_order) {
+            self.list_order = ListOrder::PageAsc;
+        }
+        let before = self.list_order;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Sort / view").size(12.).color(MUTED));
+            let combo = egui::ComboBox::from_id_salt("split-list-sort")
+                .selected_text(self.list_order.label())
+                .width((ui.available_width() - 8.).max(80.))
+                .show_ui(ui, |ui| {
+                    for order in allowed {
+                        if animated_choice(ui, self.list_order == order, order.label()) {
+                            self.list_order = order;
+                        }
+                    }
+                });
+            animated_outline(ui, &combo.response);
+        });
+        if before != self.list_order {
+            self.scroll_to_selected = true;
+        }
+        let pages = self.ordered_pages();
         let (rect, _) =
             ui.allocate_exact_size(ui.available_size().max(vec2(1., 1.)), Sense::hover());
         #[cfg(test)]
@@ -738,13 +933,22 @@ impl PageEditor {
             .max_height(rect.height())
             .auto_shrink([false, false]);
         if std::mem::take(&mut self.scroll_to_selected) {
+            let position = pages
+                .iter()
+                .position(|&i| i == self.selected)
+                .or_else(|| {
+                    self.parts.get(self.selected).and_then(|part| {
+                        pages.iter().position(|&i| self.parts.get(i) == Some(part))
+                    })
+                })
+                .unwrap_or(0);
             let offset =
-                self.selected as f32 * (ROW_HEIGHT + ROW_GAP) - (rect.height() - ROW_HEIGHT) / 2.;
+                position as f32 * (ROW_HEIGHT + ROW_GAP) - (rect.height() - ROW_HEIGHT) / 2.;
             scroll = scroll.vertical_scroll_offset(offset.max(0.));
         }
-        scroll.show_rows(&mut list, ROW_HEIGHT, self.count(), |ui, rows| {
+        scroll.show_rows(&mut list, ROW_HEIGHT, pages.len(), |ui, rows| {
             for i in rows {
-                self.page_row(ui, i, busy);
+                self.page_row(ui, pages[i], busy);
             }
         });
     }
@@ -836,6 +1040,13 @@ impl PageEditor {
                         } else {
                             "Excluded from output".to_string()
                         }
+                    } else if self.mode == Some(Tool::Rotate) {
+                        let a = self.rotation(self.selected);
+                        if a == 0 {
+                            "Unchanged orientation".into()
+                        } else {
+                            format!("{}° clockwise preview", a as u16 * 90)
+                        }
                     } else if let Some(p) = self.parts.get(self.selected) {
                         format!("Output part {p}")
                     } else {
@@ -914,11 +1125,17 @@ impl PageEditor {
             );
             return;
         }
+        let rotation = self.rotation(self.selected);
         let source = self
             .textures
             .get(&self.selected)
             .map(|t| t.size_vec2())
             .unwrap_or(vec2(595., 842.));
+        let source = if rotation % 2 == 1 {
+            vec2(source.y, source.x)
+        } else {
+            source
+        };
         let mut layout = ViewLayout::new(viewport, source, self.zoom);
         self.pan = layout.clamp_pan(self.pan);
         let (zoom_delta, pointer, now, dpi, texture_limit) = child.input(|i| {
@@ -1021,8 +1238,11 @@ impl PageEditor {
             self.painted_page = Some(paper);
         }
         let painter = child.painter().with_clip_rect(layout.view);
-        paint_page(&painter, paper, texture);
-        let keys = visible_regions(paper, layout.view, dpi, texture_limit, self.selected);
+        paint_page(&painter, paper, texture, rotation);
+        let mut keys = visible_regions(paper, layout.view, dpi, texture_limit, self.selected);
+        for key in &mut keys {
+            key.rotation = rotation;
+        }
         #[cfg(not(windows))]
         {
             self.mock_regions = keys.clone();
@@ -1087,7 +1307,7 @@ impl PageEditor {
         ctx: &egui::Context,
     ) -> Result<()> {
         for key in self.mock_regions.clone() {
-            self.cache_detail(ctx, key, r.render_region(key.page, key.region)?);
+            self.cache_detail(ctx, key, key.render(r)?);
         }
         Ok(())
     }
@@ -1301,6 +1521,7 @@ fn visible_regions(
         for x in (x0..(max.x.ceil() as u32).min(full[0])).step_by(tile as usize) {
             keys.push(DetailKey {
                 page,
+                rotation: 0,
                 region: Region {
                     full,
                     origin: [x, y],
@@ -1341,19 +1562,30 @@ fn snap_to_pixels(rect: Rect, dpi: f32) -> Rect {
     let snap = |p: egui::Pos2| pos2((p.x * dpi).round() / dpi, (p.y * dpi).round() / dpi);
     Rect::from_min_max(snap(rect.min), snap(rect.max))
 }
-fn paint_page(painter: &egui::Painter, paper: Rect, texture: &egui::TextureHandle) {
+fn paint_page(painter: &egui::Painter, paper: Rect, texture: &egui::TextureHandle, rotation: u8) {
     painter.rect_filled(
         paper.translate(vec2(2., 3.)),
         2.,
         Color32::from_black_alpha(28),
     );
     painter.rect_filled(paper, 0., Color32::WHITE);
-    painter.image(
-        texture.id(),
-        paper,
-        Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
-        Color32::WHITE,
-    );
+    let corners = [
+        paper.left_top(),
+        paper.right_top(),
+        paper.right_bottom(),
+        paper.left_bottom(),
+    ];
+    let uv = [pos2(0., 0.), pos2(1., 0.), pos2(1., 1.), pos2(0., 1.)];
+    let mut mesh = egui::Mesh::with_texture(texture.id());
+    for i in 0..4 {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: corners[i],
+            uv: uv[(i + 4 - rotation as usize % 4) % 4],
+            color: Color32::WHITE,
+        });
+    }
+    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+    painter.add(egui::Shape::mesh(mesh));
     painter.rect_stroke(
         paper.expand(1.),
         1.,
@@ -1365,6 +1597,72 @@ fn paint_page(painter: &egui::Painter, paper: Rect, texture: &egui::TextureHandl
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sorting_is_read_only_and_supports_part_starts() {
+        let ctx = egui::Context::default();
+        let mut e = PageEditor::default();
+        e.kept = vec![true, false, true, true, true, true, true];
+        e.configure(Tool::SplitAfter, "2,5", &ctx);
+        e.list_order = ListOrder::PartDesc;
+        assert_eq!(e.ordered_pages(), vec![5, 6, 2, 3, 4, 0, 1]);
+        e.list_order = ListOrder::LargestPart;
+        assert_eq!(e.ordered_pages(), vec![2, 3, 4, 0, 1, 5, 6]);
+        e.list_order = ListOrder::PartStarts;
+        assert_eq!(e.ordered_pages(), vec![0, 2, 5]);
+        e.configure(Tool::CustomSplit, "", &ctx);
+        e.list_order = ListOrder::RemovedFirst;
+        assert_eq!(e.ordered_pages()[0], 1);
+        assert_eq!(e.expression().unwrap(), "1,3-7");
+    }
+    #[test]
+    fn rotate_ranges_and_tile_mapping() {
+        let ctx = egui::Context::default();
+        let mut e = PageEditor::default();
+        e.kept = vec![true; 4];
+        e.configure_rotation("2,4", 90, &ctx);
+        assert_eq!(e.rotation(0), 0);
+        assert_eq!(e.rotation(1), 1);
+        assert_eq!(e.page_status(3), "90°");
+        let region = Region {
+            full: [400, 600],
+            origin: [50, 70],
+            size: [100, 120],
+        };
+        for (rotation, expected) in [
+            (
+                1,
+                Region {
+                    full: [600, 400],
+                    origin: [70, 250],
+                    size: [120, 100],
+                },
+            ),
+            (
+                2,
+                Region {
+                    full: [400, 600],
+                    origin: [250, 410],
+                    size: [100, 120],
+                },
+            ),
+            (
+                3,
+                Region {
+                    full: [600, 400],
+                    origin: [410, 50],
+                    size: [120, 100],
+                },
+            ),
+        ] {
+            let key = DetailKey {
+                page: 0,
+                rotation,
+                region,
+            };
+            assert_eq!(key.source_region(), expected);
+            expected.validate().unwrap();
+        }
+    }
     #[test]
     fn preview_cache_and_request_queue_are_bounded() {
         let mut editor = PageEditor::default();

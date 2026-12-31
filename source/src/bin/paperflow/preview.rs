@@ -188,12 +188,16 @@ pub(super) fn main() -> Result<()> {
     }
     let mut app = Paperflow::new();
     let mode = args.get(2).map(String::as_str).unwrap_or("merge");
-    if matches!(mode, "editor" | "every" | "after" | "bookmarks" | "size") {
+    if matches!(
+        mode,
+        "editor" | "every" | "after" | "bookmarks" | "size" | "rotate"
+    ) {
         app.select_tool(match mode {
             "every" => Tool::SplitEvery,
             "after" => Tool::SplitAfter,
             "bookmarks" => Tool::SplitBookmarks,
             "size" => Tool::SplitSize,
+            "rotate" => Tool::Rotate,
             _ => Tool::CustomSplit,
         });
         if mode == "every" {
@@ -211,6 +215,30 @@ pub(super) fn main() -> Result<()> {
             r"C:\Documents\Selected pages.pdf"
         }
         .into();
+    } else if matches!(mode, "compress-pdf" | "compress-images" | "compress-high") {
+        app.select_tool(if mode == "compress-images" || mode == "compress-high" {
+            Tool::CompressImages
+        } else {
+            Tool::CompressPdf
+        });
+        let names = if app.tool.image_input() {
+            ["1.png", "2.jpg", "3.bmp"]
+        } else {
+            ["invoice1.pdf", "invoice2.pdf", "invoice3.pdf"]
+        };
+        app.files = names
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| FileEntry {
+                path: PathBuf::from(format!("Documents/{name}")),
+                bytes: (i + 1) as u64 * 1036200,
+            })
+            .collect();
+        app.output = r"C:\Documents\Compressed".into();
+        if mode == "compress-high" {
+            app.compression_lossy = true;
+            app.compression_quality = 30;
+        }
     } else if mode == "images" {
         app.select_tool(Tool::ImagesPdf);
         app.files = vec![
@@ -382,17 +410,19 @@ mod tests {
         }
         assert_eq!(app.editor.kept_count(), 2);
         // Selecting a preview must not change the saved-page selection.
-        click(&mut app, &ctx, pos2(1003., 334.), 0.2);
+        let list = app.editor.list_clip().unwrap();
+        let row = |i: usize| list.top() + 19. + 44. * i as f32;
+        click(&mut app, &ctx, pos2(list.center().x, row(1)), 0.2);
         assert_eq!(app.editor.selected(), 1);
         assert_eq!(app.editor.kept_count(), 2);
         // Checkboxes alone determine what the extraction job keeps.
-        click(&mut app, &ctx, pos2(940., 291.), 0.3);
+        click(&mut app, &ctx, pos2(list.left() + 18., row(0)), 0.3);
         assert_eq!(app.editor.selected(), 1);
         assert_eq!(app.editor.kept_count(), 1);
         assert!(matches!(app.job().unwrap().operation,Operation::Extract{pages} if pages=="2"));
         click(&mut app, &ctx, pos2(309., 120.), 0.4);
         assert_eq!(app.editor.selected(), 2);
-        click(&mut app, &ctx, pos2(940., 379.), 0.5);
+        click(&mut app, &ctx, pos2(list.left() + 18., row(2)), 0.5);
         assert!(matches!(app.job().unwrap().operation,Operation::Extract{pages} if pages=="2-3"));
         click(&mut app, &ctx, pos2(1034., 208.), 0.6);
         assert_eq!(app.editor.kept_count(), 0);
@@ -661,7 +691,7 @@ mod tests {
         );
         click(&mut app, &ctx, pos2(742., 293.), 0.2);
         assert_eq!(app.files.len(), 2, "remove button should remove a document");
-        click(&mut app, &ctx, pos2(96., 581.), 0.3);
+        click(&mut app, &ctx, pos2(96., 547.), 0.3);
         assert_eq!(
             app.tool,
             Tool::Rotate,
