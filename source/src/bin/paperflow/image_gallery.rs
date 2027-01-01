@@ -160,10 +160,11 @@ impl Gallery {
                                     Layout::top_down(Align::Min),
                                     |ui| {
                                         ui.set_max_width(w);
-                                        Frame::new()
+                                        SmoothFrame::new()
                                             .fill(stripe())
                                             .stroke(Stroke::new(1_f32, border()))
-                                            .corner_radius(9)
+                                            .corner_radius(R_TILE)
+                                            .hover_tint()
                                             .inner_margin(Margin::same(7))
                                             .show(ui, |ui| {
                                                 let tw = (w - 16.).max(80.);
@@ -176,9 +177,10 @@ impl Gallery {
                                                 );
                                                 let a = motion(ui, &hit, true);
                                                 let p = ui.painter_at(rect);
-                                                p.rect(
+                                                smooth_rect(
+                                                    &p,
                                                     rect,
-                                                    7.,
+                                                    R_CONTROL,
                                                     input_bg(),
                                                     Stroke::new(
                                                         1_f32,

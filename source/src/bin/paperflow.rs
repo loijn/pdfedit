@@ -21,6 +21,12 @@ use compression_preview::{Comparison, Options as ComparisonOptions};
 #[path = "paperflow/image_gallery.rs"]
 mod image_gallery;
 use image_gallery::Gallery;
+#[path = "paperflow/appearance.rs"]
+mod appearance;
+use appearance::{current_accent, set_accent, Accent};
+#[path = "paperflow/design.rs"]
+mod design;
+use design::*;
 #[path = "paperflow/i18n.rs"]
 mod i18n;
 use i18n::{localize_message, set_vietnamese, tr, vietnamese};
@@ -78,28 +84,46 @@ fn nav_muted() -> Color32 {
     )
 }
 fn nav_active() -> Color32 {
-    tone(Color32::from_rgb(38, 66, 75), Color32::from_rgb(35, 58, 65))
+    if current_accent() == Accent::Teal {
+        tone(Color32::from_rgb(38, 66, 75), Color32::from_rgb(35, 58, 65))
+    } else {
+        blend(nav(), mint(), 0.16)
+    }
 }
 fn accent() -> Color32 {
-    tone(
-        Color32::from_rgb(8, 119, 108),
-        Color32::from_rgb(108, 221, 190),
-    )
+    let (base, bright) = current_accent().colors();
+    tone(base, bright)
 }
 fn accent_light() -> Color32 {
-    tone(
-        Color32::from_rgb(225, 245, 238),
-        Color32::from_rgb(33, 68, 66),
-    )
+    if current_accent() == Accent::Teal {
+        tone(
+            Color32::from_rgb(225, 245, 238),
+            Color32::from_rgb(33, 68, 66),
+        )
+    } else {
+        blend(
+            card_color(),
+            accent(),
+            if NIGHT.with(|n| n.get()) { 0.18 } else { 0.11 },
+        )
+    }
 }
 fn primary_fill() -> Color32 {
-    tone(
-        Color32::from_rgb(8, 119, 108),
-        Color32::from_rgb(16, 116, 105),
-    )
+    if current_accent() == Accent::Teal {
+        tone(
+            Color32::from_rgb(8, 119, 108),
+            Color32::from_rgb(16, 116, 105),
+        )
+    } else {
+        current_accent().colors().0
+    }
 }
 fn mint() -> Color32 {
-    Color32::from_rgb(120, 239, 194)
+    if current_accent() == Accent::Teal {
+        Color32::from_rgb(120, 239, 194)
+    } else {
+        current_accent().colors().1
+    }
 }
 fn danger() -> Color32 {
     tone(
@@ -502,18 +526,36 @@ fn human_size(n: u64) -> String {
 
 fn style(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert(
-        "paperflow-unicode".into(),
-        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
-            "../../assets/DejaVuSans.ttf"
-        ))),
-    );
-    fonts
+    for (name, font) in [
+        (
+            "Inter Regular",
+            include_bytes!("../../assets/Inter-Regular.ttf").as_slice(),
+        ),
+        (
+            "Inter Bold",
+            include_bytes!("../../assets/Inter-Bold.ttf").as_slice(),
+        ),
+        (
+            "paperflow-unicode",
+            include_bytes!("../../assets/DejaVuSans.ttf").as_slice(),
+        ),
+    ] {
+        fonts.font_data.insert(
+            name.into(),
+            std::sync::Arc::new(egui::FontData::from_static(font)),
+        );
+    }
+    let regular = fonts
         .families
         .entry(egui::FontFamily::Proportional)
-        .or_default()
-        .push("paperflow-unicode".into());
+        .or_default();
+    regular.insert(0, "Inter Regular".into());
+    regular.insert(1, "paperflow-unicode".into());
+    let mut bold = regular.clone();
+    bold.insert(0, "Inter Bold".into());
+    fonts.families.insert(bold_family(), bold);
     ctx.set_fonts(fonts);
+    set_accent(Accent::default());
     apply_theme(ctx, false);
 }
 fn apply_theme(ctx: &egui::Context, dark: bool) {
@@ -530,6 +572,12 @@ fn apply_theme(ctx: &egui::Context, dark: bool) {
         egui::Visuals::light()
     };
     s.visuals.override_text_color = Some(ink());
+    s.animation_time = 0.16;
+    s.visuals.window_corner_radius = egui::CornerRadius::same(R_CARD as u8);
+    s.visuals.menu_corner_radius = egui::CornerRadius::same(R_MENU as u8);
+    s.visuals.window_stroke = Stroke::new(1_f32, border());
+    s.spacing.menu_margin = Margin::same(12);
+    s.drag_value_text_style = egui::TextStyle::Body;
     s.visuals.panel_fill = bg();
     s.visuals.window_fill = card_color();
     s.visuals.extreme_bg_color = input_bg();
@@ -541,13 +589,7 @@ fn apply_theme(ctx: &egui::Context, dark: bool) {
     s.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, border());
     s.visuals.widgets.hovered.bg_fill = accent_light();
     s.visuals.widgets.hovered.weak_bg_fill = accent_light();
-    s.visuals.widgets.hovered.bg_stroke = Stroke::new(
-        1.0_f32,
-        tone(
-            Color32::from_rgb(137, 195, 185),
-            Color32::from_rgb(92, 154, 144),
-        ),
-    );
+    s.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, blend(border(), accent(), 0.52));
     s.visuals.widgets.active.bg_fill = accent_light();
     s.visuals.widgets.active.weak_bg_fill = accent_light();
     s.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, accent());
@@ -560,7 +602,8 @@ fn apply_theme(ctx: &egui::Context, dark: bool) {
         &mut s.visuals.widgets.active,
         &mut s.visuals.widgets.open,
     ] {
-        w.corner_radius = egui::CornerRadius::same(7);
+        w.corner_radius = egui::CornerRadius::same(R_CONTROL as u8);
+        w.expansion = 0.;
         w.fg_stroke = Stroke::new(1.0_f32, ink());
     }
     s.spacing.item_spacing = vec2(9.0, 9.0);
@@ -572,29 +615,28 @@ fn apply_theme(ctx: &egui::Context, dark: bool) {
         .insert(egui::TextStyle::Button, FontId::proportional(14.0));
     s.text_styles
         .insert(egui::TextStyle::Small, FontId::proportional(12.0));
+    s.text_styles
+        .insert(egui::TextStyle::Heading, FontId::new(18., bold_family()));
     ctx.set_style(s);
 }
 fn compression_warning(ui: &mut Ui, message: &str, high: bool) {
-    Frame::new()
+    SmoothFrame::new()
         .fill(warning_bg())
         .stroke(Stroke::new(1_f32, warning_border()))
-        .corner_radius(8)
+        .corner_radius(R_TILE)
         .inner_margin(Margin::same(8))
         .show(ui, |ui| {
             ui.label(
                 RichText::new(message)
                     .color(if high { danger() } else { warning_ink() })
                     .size(12.5)
-                    .strong(),
+                    .strong()
+                    .family(bold_family()),
             );
         });
 }
-fn card() -> Frame {
-    Frame::new()
-        .fill(card_color())
-        .stroke(Stroke::new(1.0_f32, border()))
-        .corner_radius(12)
-        .inner_margin(Margin::same(18))
+fn card() -> SmoothFrame {
+    card_shell(R_CARD, Margin::same(18))
 }
 fn caption(ui: &mut Ui, s: impl Into<String>) {
     ui.label(RichText::new(s.into()).color(muted()).size(13.0));
@@ -608,9 +650,7 @@ fn info_popup(ui: &mut Ui, tool: Tool, output: bool) {
     let is_open = ui.memory(|m| m.is_popup_open(id));
     let hover = motion(ui, &r, true);
     let press = press_motion(ui, &r, true);
-    let active = ui
-        .ctx()
-        .animate_bool_with_time(r.id.with("info-active"), is_open, 0.14);
+    let active = animated(ui.ctx(), r.id.with("info-active"), is_open, 0.17);
     let c = rect.center();
     let p = ui.painter();
     p.circle(
@@ -634,10 +674,15 @@ fn info_popup(ui: &mut Ui, tool: Tool, output: bool) {
     if r.clicked() {
         ui.memory_mut(|m| m.toggle_popup(id));
     }
-    egui::popup::popup_below_widget(
+    smooth_popup(
         ui,
         id,
         &r,
+        if ui.ctx().screen_rect().bottom() - rect.bottom() < 270. {
+            egui::AboveOrBelow::Above
+        } else {
+            egui::AboveOrBelow::Below
+        },
         egui::popup::PopupCloseBehavior::CloseOnClickOutside,
         |ui| {
             ui.set_min_width(300.);
@@ -706,15 +751,16 @@ fn info_popup(ui: &mut Ui, tool: Tool, output: bool) {
     );
 }
 fn compression_quality_slider(ui: &mut Ui, value: &mut u8) {
-    let r = ui.add(
-        egui::Slider::new(value, 10..=95)
-            .suffix("%")
-            .show_value(true),
-    );
-    animated_outline(ui, &r);
+    quality_slider(ui, value);
 }
 fn heading(ui: &mut Ui, s: &str) {
-    ui.label(RichText::new(s).strong().size(17.0).color(ink()));
+    ui.label(
+        RichText::new(s)
+            .strong()
+            .family(bold_family())
+            .size(17.0)
+            .color(ink()),
+    );
 }
 // All app-owned controls share short, non-layout-changing hover and press motion.
 fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -727,29 +773,20 @@ fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])
 }
 fn motion(ui: &Ui, r: &egui::Response, enabled: bool) -> f32 {
-    ui.ctx().animate_bool_with_time(
+    animated(
+        ui.ctx(),
         r.id.with("hover-motion"),
         enabled && (r.hovered() || r.has_focus()),
         0.13,
     )
 }
 fn press_motion(ui: &Ui, r: &egui::Response, enabled: bool) -> f32 {
-    ui.ctx().animate_bool_with_time(
+    animated(
+        ui.ctx(),
         r.id.with("press-motion"),
         enabled && r.is_pointer_button_down_on(),
         0.08,
     )
-}
-fn animated_outline(ui: &Ui, r: &egui::Response) {
-    let a = motion(ui, r, r.enabled());
-    if a > 0.01 {
-        ui.painter().rect_stroke(
-            r.rect,
-            7.,
-            Stroke::new(1_f32, blend(border(), accent(), a)),
-            StrokeKind::Inside,
-        );
-    }
 }
 fn animated_button(
     ui: &mut Ui,
@@ -763,31 +800,26 @@ fn animated_button(
         let (rect, r) = ui.allocate_exact_size(size, Sense::click());
         let enabled = r.enabled();
         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, text));
+        #[cfg(test)]
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::new(("test-control", text)), rect));
         let hover = motion(ui, &r, enabled);
         let press = press_motion(ui, &r, enabled);
-        let selected =
-            ui.ctx()
-                .animate_bool_with_time(r.id.with("selected-motion"), selected, 0.14);
+        let selected = animated(ui.ctx(), r.id.with("selected-motion"), selected, 0.18);
         let base = if primary {
             primary_fill()
         } else {
             blend(card_color(), accent_light(), selected)
         };
         let hot = if primary {
-            tone(
-                Color32::from_rgb(6, 99, 91),
-                Color32::from_rgb(20, 135, 120),
-            )
+            blend(primary_fill(), Color32::BLACK, 0.12)
         } else {
             accent_light()
         };
         let down = if primary {
-            tone(Color32::from_rgb(5, 81, 74), Color32::from_rgb(11, 96, 88))
+            blend(primary_fill(), Color32::BLACK, 0.26)
         } else {
-            tone(
-                Color32::from_rgb(205, 237, 225),
-                Color32::from_rgb(40, 84, 79),
-            )
+            blend(accent_light(), accent(), 0.16)
         };
         let fill = if enabled {
             blend(blend(base, hot, hover), down, press)
@@ -795,7 +827,10 @@ fn animated_button(
             blend(base, bg(), 0.56)
         };
         let border = if primary {
-            Stroke::NONE
+            Stroke::new(
+                if r.has_focus() { 1.4_f32 } else { 0. },
+                Color32::WHITE.gamma_multiply(hover),
+            )
         } else {
             Stroke::new(
                 1_f32,
@@ -803,8 +838,14 @@ fn animated_button(
             )
         };
         let drawn = rect.shrink(press * 0.65);
-        ui.painter()
-            .rect(drawn, 8., fill, border, StrokeKind::Inside);
+        smooth_rect(
+            ui.painter(),
+            drawn,
+            R_CONTROL,
+            fill,
+            border,
+            StrokeKind::Inside,
+        );
         if !text.is_empty() {
             let mut font = egui::TextStyle::Button.resolve(ui.style());
             let extent = ui
@@ -879,16 +920,18 @@ fn animated_check(ui: &mut Ui, value: &mut bool, text: &str) -> egui::Response {
     r.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::Checkbox, r.enabled(), *value, text)
     });
+    #[cfg(test)]
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(egui::Id::new(("test-control", text)), rect));
     let hover = motion(ui, &r, r.enabled());
     let press = press_motion(ui, &r, r.enabled());
-    let a = ui
-        .ctx()
-        .animate_bool_with_time(r.id.with("check-motion"), *value, 0.13);
+    let a = animated(ui.ctx(), r.id.with("check-motion"), *value, 0.16);
     let c = rect.left_center() + vec2(9., 0.);
     let square = Rect::from_center_size(c, vec2(16. - press, 16. - press));
-    ui.painter().rect(
+    smooth_rect(
+        ui.painter(),
         square,
-        4.,
+        R_CHECK,
         blend(card_color(), primary_fill(), a),
         Stroke::new(1_f32, blend(border(), accent(), a.max(hover))),
         StrokeKind::Inside,
@@ -933,7 +976,7 @@ fn label_trunc(ui: &mut Ui, s: impl Into<String>, color: Color32, size: f32) {
         .on_hover_text(s);
 }
 fn document_icon(p: &egui::Painter, r: Rect, bg: Color32, fg: Color32) {
-    p.rect_filled(r, 8, bg);
+    smooth_fill(p, r, R_CONTROL, bg);
     let c = r.center();
     let a = pos2(c.x - 6.5, c.y - 10.0);
     let b = pos2(c.x + 2.5, c.y - 10.0);
@@ -959,9 +1002,10 @@ fn glyph(p: &egui::Painter, c: egui::Pos2, t: Tool, color: Color32) {
         p.line_segment([c + vec2(x1, y1), c + vec2(x2, y2)], s);
     };
     let box_at = |x: f32, y: f32, w: f32, h: f32| {
-        p.rect_stroke(
+        smooth_stroke(
+            p,
             Rect::from_min_size(c + vec2(x, y), vec2(w, h)),
-            2,
+            2.5,
             s,
             StrokeKind::Inside,
         );
@@ -1067,9 +1111,12 @@ enum Phase {
 struct Paperflow {
     dark: bool,
     vietnamese: bool,
+    accent: Accent,
     gallery: Gallery,
     pdf_compression: u8,
     tool: Tool,
+    presented_tool: Tool,
+    tool_motion_started: f64,
     files: Vec<FileEntry>,
     saved_queues: [Vec<FileEntry>; 6],
     compression_lossy: bool,
@@ -1104,9 +1151,12 @@ impl Paperflow {
         Self {
             dark: false,
             vietnamese: false,
+            accent: Accent::default(),
             gallery: Gallery::default(),
             pdf_compression: 0,
             tool: Tool::Merge,
+            presented_tool: Tool::Merge,
+            tool_motion_started: -1.,
             files: Vec::new(),
             saved_queues: std::array::from_fn(|_| Vec::new()),
             image_auto_sort: true,
@@ -1578,19 +1628,19 @@ impl Paperflow {
         let selected = self.tool == t;
         let hover = motion(ui, &response, !self.busy());
         let press = press_motion(ui, &response, !self.busy());
-        let active =
-            ui.ctx()
-                .animate_bool_with_time(response.id.with("nav-selected"), selected, 0.15);
+        let active = animated(ui.ctx(), response.id.with("nav-selected"), selected, 0.18);
         let color = blend(blend(nav_muted(), Color32::WHITE, hover), mint(), active);
-        ui.painter().rect_filled(
+        smooth_fill(
+            ui.painter(),
             r.shrink(press * 0.5),
-            7,
+            R_CONTROL,
             blend(nav(), nav_active(), hover.max(active).max(press)),
         );
         if active > 0.01 {
-            ui.painter().rect_filled(
+            smooth_fill(
+                ui.painter(),
                 Rect::from_center_size(pos2(r.left() + 1.5, r.center().y), vec2(3., 21. * active)),
-                2,
+                1.5,
                 mint().gamma_multiply(active),
             );
         }
@@ -1622,11 +1672,12 @@ impl Paperflow {
                 }
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(36., 36.), Sense::hover());
-                    document_icon(ui.painter(), r, primary_fill(), mint());
+                    brand_icon(ui, r);
                     ui.label(
                         RichText::new("Paperflow")
                             .size(23.0)
                             .strong()
+                            .family(bold_family())
                             .color(Color32::WHITE),
                     );
                 });
@@ -1658,7 +1709,13 @@ impl Paperflow {
                     ),
                 ] {
                     ui.add_space(if compact { 2.0 } else { 4.0 });
-                    ui.label(RichText::new(group).size(11.5).strong().color(nav_muted()));
+                    ui.label(
+                        RichText::new(group)
+                            .size(11.5)
+                            .strong()
+                            .family(bold_family())
+                            .color(nav_muted()),
+                    );
                     ui.add_space(3.0);
                     ui.scope(|ui| {
                         ui.spacing_mut().item_spacing.y = 3.0;
@@ -1683,86 +1740,7 @@ impl Paperflow {
                                 .color(nav_muted()),
                         );
                     });
-                    let (r, response) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
-                    let hot = motion(ui, &response, true).max(press_motion(ui, &response, true));
-                    ui.painter().rect_filled(
-                        r,
-                        7.,
-                        blend(nav_active(), accent_light(), hot * 0.55),
-                    );
-                    let c = r.left_center() + vec2(15., 0.);
-                    if self.dark {
-                        ui.painter()
-                            .circle_stroke(c, 4.0, Stroke::new(1.4_f32, mint()));
-                        for i in 0..8 {
-                            let a = i as f32 * std::f32::consts::TAU / 8.;
-                            let d = vec2(a.cos(), a.sin());
-                            ui.painter().line_segment(
-                                [c + d * 6., c + d * 8.],
-                                Stroke::new(1.3_f32, mint()),
-                            );
-                        }
-                    } else {
-                        ui.painter().circle_filled(c, 7., mint());
-                        ui.painter().circle_filled(
-                            c + vec2(3., -3.),
-                            6.,
-                            blend(nav_active(), accent_light(), hot * 0.55),
-                        );
-                    }
-                    let label = if self.dark {
-                        tr("Light mode")
-                    } else {
-                        tr("Dark mode")
-                    };
-                    ui.painter().text(
-                        r.left_center() + vec2(31., 0.),
-                        Align2::LEFT_CENTER,
-                        label,
-                        FontId::proportional(13.),
-                        Color32::WHITE,
-                    );
-                    if response.on_hover_text(tr("Switch appearance")).clicked() {
-                        self.dark = !self.dark;
-                        #[cfg(windows)]
-                        save_theme(self.dark);
-                        ctx.request_repaint();
-                    }
-                    let (r, response) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
-                    let hot = motion(ui, &response, true).max(press_motion(ui, &response, true));
-                    let p = ui.painter();
-                    p.rect_filled(r, 7., blend(nav_active(), accent_light(), hot * 0.55));
-                    let c = r.left_center() + vec2(15., 0.);
-                    let stroke = Stroke::new(1.3_f32, mint());
-                    p.circle_stroke(c, 7., stroke);
-                    p.line_segment([c - vec2(7., 0.), c + vec2(7., 0.)], stroke);
-                    p.line_segment([c - vec2(0., 7.), c + vec2(0., 7.)], stroke);
-                    p.text(
-                        r.left_center() + vec2(31., 0.),
-                        Align2::LEFT_CENTER,
-                        tr("Switch language"),
-                        FontId::proportional(13.),
-                        Color32::WHITE,
-                    );
-                    p.text(
-                        r.right_center() - vec2(9., 0.),
-                        Align2::RIGHT_CENTER,
-                        if self.vietnamese { "VI" } else { "EN" },
-                        FontId::proportional(11.),
-                        mint(),
-                    );
-                    if response
-                        .on_hover_text(tr("Switch between English and Vietnamese"))
-                        .clicked()
-                    {
-                        self.vietnamese = !self.vietnamese;
-                        #[cfg(windows)]
-                        save_language(self.vietnamese);
-                        ctx.memory_mut(|m| m.close_popup());
-                        ctx.request_repaint();
-                    }
+                    appearance::menu(self, ui);
                     ui.add_space(3.0);
                     ui.painter().line_segment(
                         [
@@ -1801,6 +1779,7 @@ impl Paperflow {
                             RichText::new(localize_message(&self.status))
                                 .size(13.0)
                                 .strong()
+                                .family(bold_family())
                                 .color(color),
                         )
                         .truncate(),
@@ -1852,7 +1831,8 @@ impl Paperflow {
                     RichText::new(format!("{}", self.files.len()))
                         .size(12.0)
                         .color(accent())
-                        .strong(),
+                        .strong()
+                        .family(bold_family()),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if primary(
@@ -1881,7 +1861,8 @@ impl Paperflow {
             if self.files.is_empty() {
                 let (r, response) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 196.0), Sense::click());
-                let a = ui.ctx().animate_bool_with_time(
+                let a = animated(
+                    ui.ctx(),
                     response.id.with("drop-hover"),
                     hover_drop || response.hovered(),
                     0.15,
@@ -1889,33 +1870,8 @@ impl Paperflow {
                 let pressed = press_motion(ui, &response, !self.busy());
                 let color = blend(input_bg(), accent_light(), a.max(pressed));
                 let stroke = Stroke::new(1.2_f32, blend(border(), accent(), a));
-                ui.painter().rect_filled(r, 10, color);
-                // Deliberately dashed outline for a real drop target.
-                for (a, b) in [
-                    (r.left_top() + vec2(10., 0.), r.right_top() - vec2(10., 0.)),
-                    (
-                        r.left_bottom() + vec2(10., 0.),
-                        r.right_bottom() - vec2(10., 0.),
-                    ),
-                    (
-                        r.left_top() + vec2(0., 10.),
-                        r.left_bottom() - vec2(0., 10.),
-                    ),
-                    (
-                        r.right_top() + vec2(0., 10.),
-                        r.right_bottom() - vec2(0., 10.),
-                    ),
-                ] {
-                    let delta = b - a;
-                    let len = delta.length();
-                    let dir = delta / len;
-                    let mut o = 0.;
-                    while o < len {
-                        ui.painter()
-                            .line_segment([a + dir * o, a + dir * (o + 5.0).min(len)], stroke);
-                        o += 10.0;
-                    }
-                }
+                smooth_fill(ui.painter(), r, R_CARD, color);
+                dash_outline(ui.painter(), r, R_CARD, stroke);
                 let c = r.center();
                 document_icon(
                     ui.painter(),
@@ -1974,10 +1930,11 @@ impl Paperflow {
                                 } else {
                                     card_color()
                                 };
-                                Frame::new()
+                                SmoothFrame::new()
                                     .fill(row_color)
                                     .stroke(Stroke::new(1.0_f32, border()))
-                                    .corner_radius(8)
+                                    .corner_radius(R_TILE)
+                                    .hover_tint()
                                     .inner_margin(Margin::symmetric(10, 8))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
@@ -1986,7 +1943,7 @@ impl Paperflow {
                                                 RichText::new(format!("{:02}", index + 1))
                                                     .color(muted())
                                                     .size(12.0)
-                                                    .monospace(),
+                                                    .family(egui::FontFamily::Proportional),
                                             );
                                             let (r, _) = ui.allocate_exact_size(
                                                 vec2(34., 38.),
@@ -2097,19 +2054,19 @@ impl Paperflow {
             });ui.add_space(7.0);
             ui.add_enabled_ui(!self.busy(),|ui|{
                 if !info.first.is_empty(){
-                    ui.label(RichText::new(info.first).strong().size(13.0));
-                    let r=ui.add_sized(vec2(ui.available_width(),33.0),TextEdit::singleline(&mut self.first).margin(Margin::symmetric(8,6)));animated_outline(ui,&r);
+                    ui.label(RichText::new(info.first).strong().family(bold_family()).size(13.0));
+                    text_field(ui,vec2(ui.available_width(),33.0),TextEdit::singleline(&mut self.first),Margin::symmetric(8,6));
                     ui.add_space(7.0);
                 }
                 if !info.second.is_empty(){
-                    ui.label(RichText::new(info.second).strong().size(13.0));
+                    ui.label(RichText::new(info.second).strong().family(bold_family()).size(13.0));
                     if self.tool==Tool::Rotate{
                         ui.horizontal(|ui|{for a in ["90","180","270"]{let checked=self.second==a;if animated_choice(ui,checked,&format!("{a}°")){self.second=a.into();}}});
-                    }else{let r=ui.add_sized(vec2(ui.available_width(),33.0),TextEdit::singleline(&mut self.second).margin(Margin::symmetric(8,6)));animated_outline(ui,&r);}
+                    }else{text_field(ui,vec2(ui.available_width(),33.0),TextEdit::singleline(&mut self.second),Margin::symmetric(8,6));}
                     ui.add_space(7.0);
                 }
                 if self.tool.compression(){
-                    ui.label(RichText::new(tr("Compression mode")).strong());
+                    ui.label(RichText::new(tr("Compression mode")).strong().family(bold_family()));
                     if self.tool==Tool::CompressPdf {
                         let choices = |ui:&mut Ui| {
                             for (i,label) in [(0,tr("Lossless")),(1,tr("Balanced")),(2,tr("Maximum"))] {
@@ -2131,7 +2088,7 @@ impl Paperflow {
                         if self.compression_lossy {
                             ui.add_space(5.);
                             let quality=|ui:&mut Ui|{
-                                ui.label(RichText::new(tr("Quality")).strong());
+                                ui.label(RichText::new(tr("Quality")).strong().family(bold_family()));
                                 compression_quality_slider(ui,&mut self.compression_quality);
                             };
                             if vietnamese()&&width<320.{ui.vertical(quality);}else{ui.horizontal(quality);}
@@ -2152,7 +2109,7 @@ impl Paperflow {
                         self.comparison.open_file(&self.files,opts,ui.ctx());
                     }
                 }else if self.tool.images(){
-                    ui.label(RichText::new(tr("Page size")).strong());
+                    ui.label(RichText::new(tr("Page size")).strong().family(bold_family()));
                     ui.horizontal_wrapped(|ui|{
                         if animated_choice(ui,self.image_size==paperflow::images::PageSize::A4,"A4"){self.image_size=paperflow::images::PageSize::A4;}
                         if animated_choice(ui,self.image_size==paperflow::images::PageSize::Image,tr("Image size")){self.image_size=paperflow::images::PageSize::Image;}
@@ -2171,7 +2128,7 @@ impl Paperflow {
             ui.separator();ui.add_space(5.0);
             let valid=self.tool.count_valid(self.files.len());
             ui.horizontal(|ui|{
-                let(r,_)=ui.allocate_exact_size(vec2(10.,16.),Sense::hover());ui.painter().circle_filled(r.center(),4.,if valid{accent()}else{muted()});
+                let(r,hit)=ui.allocate_exact_size(vec2(10.,16.),Sense::hover());let a=animated(ui.ctx(),hit.id.with("input-ready"),valid,0.20);ui.painter().circle_filled(r.center(),4.,blend(muted(),accent(),a));
                 ui.label(RichText::new(if valid{tr("Input count ready")}else{info.needs}).color(if valid{accent()}else{muted()}).size(12.5));
             });
         });
@@ -2201,17 +2158,18 @@ impl Paperflow {
             let avail = ui.available_width();
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(!self.busy(), |ui| {
-                    let response = ui.add_sized(
+                    text_field(
+                        ui,
                         vec2((avail - 116.0).max(100.), 37.0),
-                        TextEdit::singleline(&mut self.output)
-                            .margin(Margin::symmetric(8, 8))
-                            .hint_text(if self.tool.output_folder() {
+                        TextEdit::singleline(&mut self.output).hint_text(
+                            if self.tool.output_folder() {
                                 tr("Choose an output folder")
                             } else {
                                 tr("Choose a new output file")
-                            }),
+                            },
+                        ),
+                        Margin::symmetric(8, 8),
                     );
-                    animated_outline(ui, &response);
                     if secondary(ui, tr("Browse…"), vec2(105., 37.), true) {
                         self.output_dialog();
                     }
@@ -2250,46 +2208,55 @@ impl Paperflow {
                     }
                 });
             });
+            let activity_motion = animated(
+                ui.ctx(),
+                ui.id().with("activity-open"),
+                self.activity_open,
+                0.20,
+            );
             if self.activity_open {
                 ui.add_space(2.);
-                if self.logs.is_empty() {
-                    caption(ui, tr("Processing messages and results will appear here."));
-                } else {
-                    ScrollArea::vertical()
-                        .id_salt("activity-scroll")
-                        .max_height(128.)
-                        .stick_to_bottom(true)
-                        .show(ui, |ui| {
-                            for line in &self.logs {
-                                let color = if line.starts_with("Error:") {
-                                    danger()
-                                } else if line.starts_with("Warning:") {
-                                    warning_ink()
-                                } else if line.starts_with("Done:") {
-                                    accent()
-                                } else {
-                                    muted()
-                                };
-                                ui.label(
-                                    RichText::new(localize_message(line))
-                                        .color(color)
-                                        .size(12.5),
-                                );
-                            }
-                        });
-                    if !self.last_files.is_empty() {
-                        ui.add_space(4.0);
-                        caption(
-                            ui,
-                            self.last_files
-                                .iter()
-                                .take(3)
-                                .map(|p| p.file_name().unwrap_or_default().to_string_lossy())
-                                .collect::<Vec<_>>()
-                                .join(", "),
-                        );
+                ui.scope(|ui| {
+                    ui.multiply_opacity(0.55 + 0.45 * activity_motion);
+                    if self.logs.is_empty() {
+                        caption(ui, tr("Processing messages and results will appear here."));
+                    } else {
+                        ScrollArea::vertical()
+                            .id_salt("activity-scroll")
+                            .max_height(128.)
+                            .stick_to_bottom(true)
+                            .show(ui, |ui| {
+                                for line in &self.logs {
+                                    let color = if line.starts_with("Error:") {
+                                        danger()
+                                    } else if line.starts_with("Warning:") {
+                                        warning_ink()
+                                    } else if line.starts_with("Done:") {
+                                        accent()
+                                    } else {
+                                        muted()
+                                    };
+                                    ui.label(
+                                        RichText::new(localize_message(line))
+                                            .color(color)
+                                            .size(12.5),
+                                    );
+                                }
+                            });
+                        if !self.last_files.is_empty() {
+                            ui.add_space(4.0);
+                            caption(
+                                ui,
+                                self.last_files
+                                    .iter()
+                                    .take(3)
+                                    .map(|p| p.file_name().unwrap_or_default().to_string_lossy())
+                                    .collect::<Vec<_>>()
+                                    .join(", "),
+                            );
+                        }
                     }
-                }
+                });
             }
         });
     }
@@ -2298,6 +2265,7 @@ impl Paperflow {
             ui.label(
                 RichText::new(self.tool.info().heading)
                     .strong()
+                    .family(bold_family())
                     .size(31.)
                     .color(ink()),
             );
@@ -2339,22 +2307,27 @@ impl Paperflow {
         self.editor.poll(ctx);
         if self.tool.split() || self.tool == Tool::Rotate {
             let info = self.tool.info();
-            Frame::new()
+            SmoothFrame::new()
                 .fill(card_color())
                 .stroke(Stroke::new(1_f32, border()))
-                .corner_radius(10)
+                .corner_radius(R_TILE)
                 .inner_margin(Margin::symmetric(12, 8))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(info.first).strong().size(13.));
+                        ui.label(
+                            RichText::new(info.first)
+                                .strong()
+                                .family(bold_family())
+                                .size(13.),
+                        );
                         ui.add_enabled_ui(!self.busy(), |ui| {
-                            let edit = ui.add_sized(
+                            text_field(
+                                ui,
                                 vec2(115., 30.),
-                                TextEdit::singleline(&mut self.first)
-                                    .margin(Margin::symmetric(8, 5)),
+                                TextEdit::singleline(&mut self.first),
+                                Margin::symmetric(8, 5),
                             );
-                            animated_outline(ui, &edit);
                         });
                         if self.tool == Tool::Rotate {
                             ui.add_enabled_ui(!self.busy(), |ui| {
@@ -2389,20 +2362,19 @@ impl Paperflow {
             );
             let avail = ui.available_width();
             ui.add_enabled_ui(!self.busy() && !self.files.is_empty(), |ui| {
-                let edit = ui.add_sized(
+                text_field(
+                    ui,
                     vec2(
                         (avail - 185. - 2. * ui.spacing().item_spacing.x).max(1.),
                         34.,
                     ),
-                    TextEdit::singleline(&mut self.output)
-                        .margin(Margin::symmetric(8, 6))
-                        .hint_text(if self.tool.split() {
-                            tr("Choose an output folder")
-                        } else {
-                            tr("Choose a new output PDF")
-                        }),
+                    TextEdit::singleline(&mut self.output).hint_text(if self.tool.split() {
+                        tr("Choose an output folder")
+                    } else {
+                        tr("Choose a new output PDF")
+                    }),
+                    Margin::symmetric(8, 6),
                 );
-                animated_outline(ui, &edit);
                 if secondary(ui, tr("Browse…"), vec2(100., 34.), true) {
                     self.output_dialog();
                 }
@@ -2412,19 +2384,45 @@ impl Paperflow {
                 self.activity_open = true;
             }
         });
+        let log_motion = animated(
+            ctx,
+            egui::Id::new("activity-window-motion"),
+            self.editor_activity_open,
+            0.20,
+        );
         if self.editor_activity_open {
-            let mut open = self.editor_activity_open;
+            let mut close = false;
             egui::Window::new(tr("Processing activity"))
-                .open(&mut open)
+                .id(egui::Id::new("processing-activity-window"))
+                .title_bar(false)
+                .frame(Frame::NONE)
                 .default_width(520.)
-                .show(ctx, |ui| self.activity(ui));
-            self.editor_activity_open = open;
+                .show(ctx, |ui| {
+                    ui.multiply_opacity(0.65 + 0.35 * log_motion);
+                    card_shell(R_CARD, Margin::same(12)).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            heading(ui, tr("Processing activity"));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if secondary(ui, tr("Close"), vec2(68., 30.), true) {
+                                    close = true;
+                                }
+                            });
+                        });
+                        self.activity(ui);
+                    });
+                });
+            if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.editor_activity_open = false;
+            }
         }
     }
     fn render(&mut self, ctx: &egui::Context) {
         set_night(self.dark);
+        set_accent(self.accent);
         set_vietnamese(self.vietnamese);
-        if ctx.style().visuals.dark_mode != self.dark {
+        if ctx.style().visuals.dark_mode != self.dark
+            || ctx.style().visuals.selection.stroke.color != accent()
+        {
             apply_theme(ctx, self.dark);
         }
         self.poll();
@@ -2448,6 +2446,16 @@ impl Paperflow {
         }
         let hover_drop = ctx.input(|i| !i.raw.hovered_files.is_empty());
         self.sidebar(ctx);
+        let now = ctx.input(|i| i.time);
+        if self.tool != self.presented_tool {
+            self.presented_tool = self.tool;
+            self.tool_motion_started = now;
+        }
+        let t = ((now - self.tool_motion_started) / 0.20).clamp(0., 1.) as f32;
+        if t < 1. {
+            ctx.request_repaint();
+        }
+        let workspace_opacity = 0.80 + 0.20 * t * t * (3. - 2. * t);
         self.footer(ctx);
         egui::CentralPanel::default()
             .frame(
@@ -2456,6 +2464,7 @@ impl Paperflow {
                     .inner_margin(Margin::symmetric(24, 20)),
             )
             .show(ctx, |ui| {
+                ui.multiply_opacity(workspace_opacity);
                 if self.tool.editor() {
                     self.editor_workspace(ui, ctx);
                     return;
@@ -2465,7 +2474,13 @@ impl Paperflow {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let i = self.tool.info();
-                        ui.label(RichText::new(i.heading).strong().size(31.0).color(ink()));
+                        ui.label(
+                            RichText::new(i.heading)
+                                .strong()
+                                .family(bold_family())
+                                .size(31.0)
+                                .color(ink()),
+                        );
                         ui.label(RichText::new(i.description).size(15.).color(muted()));
                         ui.add_space(15.);
                         let w = ui.available_width();
@@ -2554,6 +2569,15 @@ fn save_language(vi: bool) {
     }
 }
 #[cfg(windows)]
+fn save_accent(value: Accent) {
+    if let Some(path) = theme_path().map(|p| p.with_file_name("accent.txt")) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, value.name());
+    }
+}
+#[cfg(windows)]
 fn main() {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -2577,6 +2601,12 @@ fn main() {
                 .map(|p| p.with_file_name("language.txt"))
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .is_some_and(|s| s.trim() == "vi");
+            app.accent = theme_path()
+                .map(|p| p.with_file_name("accent.txt"))
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map(|s| Accent::parse(&s))
+                .unwrap_or_default();
+            set_accent(app.accent);
             set_vietnamese(app.vietnamese);
             apply_theme(&cc.egui_ctx, app.dark);
             app.add_paths(std::env::args_os().skip(1).map(PathBuf::from));

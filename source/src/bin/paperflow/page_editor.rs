@@ -796,22 +796,19 @@ impl PageEditor {
         let h = motion(ui, &hit, true).max(press_motion(ui, &hit, true));
         let t =
             motion(ui, &toggle, custom && !busy).max(press_motion(ui, &toggle, custom && !busy));
-        let a = ui
-            .ctx()
-            .animate_bool_with_time(ui.id().with(("page-selected", i)), active, 0.13);
+        let a = animated(ui.ctx(), ui.id().with(("page-selected", i)), active, 0.18);
         let row_bg = if i % 2 == 0 { stripe() } else { card_color() };
-        p.rect(
+        smooth_rect(
+            &p,
             r,
-            8.,
+            R_TILE,
             blend(blend(row_bg, bg(), h.max(t)), accent_light(), a),
             Stroke::new(1_f32, blend(border(), accent(), a.max(h * 0.6))),
             StrokeKind::Inside,
         );
         if custom {
             let square = Rect::from_center_size(check.center(), vec2(17., 17.));
-            let checked_anim =
-                ui.ctx()
-                    .animate_bool_with_time(ui.id().with(("page-checked", i)), kept, 0.14);
+            let checked_anim = animated(ui.ctx(), ui.id().with(("page-checked", i)), kept, 0.16);
             let checkbox_fill = if kept {
                 if busy {
                     tone(
@@ -831,11 +828,12 @@ impl PageEditor {
             } else {
                 disabled_ink()
             };
-            p.rect(
-                square,
-                4.,
+            smooth_rect(
+                &p,
+                square.shrink(press_motion(ui, &toggle, !busy) * 0.45),
+                R_CHECK,
                 blend(card_color(), checkbox_fill, checked_anim),
-                Stroke::new(1.0_f32, checkbox_border),
+                Stroke::new(1.0_f32 + t * 0.5, blend(checkbox_border, accent(), t)),
                 StrokeKind::Inside,
             );
             if checked_anim > 0.01 {
@@ -844,14 +842,6 @@ impl PageEditor {
                     vec![c + vec2(-4., 0.), c + vec2(-1., 3.), c + vec2(5., -4.)],
                     Stroke::new(1.8_f32, Color32::WHITE.gamma_multiply(checked_anim)),
                 ));
-            }
-            if toggle.has_focus() {
-                p.rect_stroke(
-                    square.expand(2.),
-                    5.,
-                    Stroke::new(1.0_f32, accent()),
-                    StrokeKind::Inside,
-                );
             }
         }
         p.text(
@@ -890,6 +880,7 @@ impl PageEditor {
                 ui.label(
                     RichText::new(lf!("{keep} kept", "Giữ {keep}"))
                         .strong()
+                        .family(bold_family())
                         .color(accent()),
                 );
                 ui.label(
@@ -927,7 +918,8 @@ impl PageEditor {
                 RichText::new(localize_message(&self.plan_message))
                     .size(12.5)
                     .color(accent())
-                    .strong(),
+                    .strong()
+                    .family(bold_family()),
             );
         }
         ui.separator();
@@ -958,17 +950,15 @@ impl PageEditor {
         let before = self.list_order;
         ui.horizontal(|ui| {
             ui.label(RichText::new(tr("Sort / view")).size(12.).color(muted()));
-            let combo = egui::ComboBox::from_id_salt("split-list-sort")
-                .selected_text(self.list_order.label())
-                .width((ui.available_width() - 8.).max(80.))
-                .show_ui(ui, |ui| {
-                    for order in allowed {
-                        if animated_choice(ui, self.list_order == order, order.label()) {
-                            self.list_order = order;
-                        }
+            let width = (ui.available_width() - 8.).max(80.);
+            let label = self.list_order.label();
+            smooth_combo(ui, "split-list-sort", label, width, |ui| {
+                for order in allowed {
+                    if animated_choice(ui, self.list_order == order, order.label()) {
+                        self.list_order = order;
                     }
-                });
-            animated_outline(ui, &combo.response);
+                }
+            });
         });
         if before != self.list_order {
             self.scroll_to_selected = true;
@@ -1031,16 +1021,15 @@ impl PageEditor {
             if n > 0 {
                 ui.label(tr("Page"));
                 let mut page = self.selected + 1;
-                let edit = ui
-                    .add_sized(
-                        vec2(47., 32.),
-                        egui::DragValue::new(&mut page)
-                            .range(1..=n)
-                            .speed(1.)
-                            .update_while_editing(false),
-                    )
-                    .on_hover_text(tr("Enter a page number or drag to navigate"));
-                animated_outline(ui, &edit);
+                let edit = numeric_field(
+                    ui,
+                    vec2(47., 32.),
+                    egui::DragValue::new(&mut page)
+                        .range(1..=n)
+                        .speed(1.)
+                        .update_while_editing(false),
+                )
+                .on_hover_text(tr("Enter a page number or drag to navigate"));
                 if edit.changed() {
                     self.select(page - 1, true);
                 }
@@ -1049,30 +1038,27 @@ impl PageEditor {
                 caption(ui, tr("Page preview"));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let combo = egui::ComboBox::from_id_salt("page-preview-zoom")
-                    .selected_text(self.zoom.label())
-                    .width(101.)
-                    .show_ui(ui, |ui| {
-                        for z in [
-                            Zoom::FitPage,
-                            Zoom::FitWidth,
-                            Zoom::Free(0.25),
-                            Zoom::Free(0.5),
-                            Zoom::Free(0.75),
-                            Zoom::Free(1.25),
-                            Zoom::Free(1.5),
-                            Zoom::Free(2.),
-                            Zoom::Free(3.),
-                            Zoom::Free(4.),
-                            Zoom::Free(6.),
-                            Zoom::Free(8.),
-                        ] {
-                            if animated_choice(ui, self.zoom == z, &z.label()) {
-                                self.zoom = z;
-                            }
+                let label = self.zoom.label();
+                smooth_combo(ui, "page-preview-zoom", label, 108., |ui| {
+                    for z in [
+                        Zoom::FitPage,
+                        Zoom::FitWidth,
+                        Zoom::Free(0.25),
+                        Zoom::Free(0.5),
+                        Zoom::Free(0.75),
+                        Zoom::Free(1.25),
+                        Zoom::Free(1.5),
+                        Zoom::Free(2.),
+                        Zoom::Free(3.),
+                        Zoom::Free(4.),
+                        Zoom::Free(6.),
+                        Zoom::Free(8.),
+                    ] {
+                        if animated_choice(ui, self.zoom == z, &z.label()) {
+                            self.zoom = z;
                         }
-                    });
-                animated_outline(ui, &combo.response);
+                    }
+                });
             });
         });
         if previous_zoom != self.zoom {
@@ -1160,9 +1146,10 @@ impl PageEditor {
         // inset stays visible at every scroll offset, even on a zoomed page.
         let (canvas, _) =
             ui.allocate_exact_size(ui.available_size().max(vec2(1., 1.)), Sense::hover());
-        ui.painter_at(canvas).rect(
+        smooth_rect(
+            &ui.painter_at(canvas),
             canvas,
-            8.,
+            R_TILE,
             view_bg(),
             Stroke::new(1.0_f32, border()),
             StrokeKind::Inside,
@@ -1352,9 +1339,10 @@ impl PageEditor {
             workspace.max,
         );
         for rect in [preview_rect, list_rect] {
-            ui.painter_at(rect).rect(
+            smooth_rect(
+                &ui.painter_at(rect),
                 rect,
-                12.,
+                R_CARD,
                 card_color(),
                 Stroke::new(1.0_f32, border()),
                 StrokeKind::Inside,
@@ -1544,11 +1532,13 @@ fn scroll_bar(
     let mut thumb = track;
     thumb.min[axis] = track.min[axis] + offset / max_offset.max(1.) * travel;
     thumb.max[axis] = thumb.min[axis] + thumb_len;
-    ui.painter().rect_filled(track, 4., scroll_track());
-    ui.painter().rect_filled(
+    smooth_fill(ui.painter(), track, 4., scroll_track());
+    let hot = motion(ui, &response, true).max(press_motion(ui, &response, true));
+    smooth_fill(
+        ui.painter(),
         thumb,
         4.,
-        blend(scroll_thumb(), accent(), motion(ui, &response, true)),
+        blend(scroll_thumb(), accent(), hot),
     );
     offset
 }
@@ -1623,7 +1613,8 @@ fn snap_to_pixels(rect: Rect, dpi: f32) -> Rect {
     Rect::from_min_max(snap(rect.min), snap(rect.max))
 }
 fn paint_page(painter: &egui::Painter, paper: Rect, texture: &egui::TextureHandle, rotation: u8) {
-    painter.rect_filled(
+    smooth_fill(
+        painter,
         paper.translate(vec2(2., 3.)),
         2.,
         Color32::from_black_alpha(28),
@@ -1648,7 +1639,7 @@ fn paint_page(painter: &egui::Painter, paper: Rect, texture: &egui::TextureHandl
     painter.add(egui::Shape::mesh(mesh));
     painter.rect_stroke(
         paper.expand(1.),
-        1.,
+        0.,
         Stroke::new(1.0_f32, border()),
         StrokeKind::Outside,
     );

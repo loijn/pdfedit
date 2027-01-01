@@ -1,5 +1,16 @@
-# Paperflow 0.11.0 — native Rust PDF, image and XML workbench
+# Paperflow 0.13.0 — native Rust PDF, image and XML workbench
 An independent Windows PDF, image and XML utility written in Rust, with a graphical app and optional command-line program. It does not use PDFsam's code, copy its interface, or require Java.
+
+## What's new in 0.13.0 — continuous curves, Inter and a new identity
+- Fields now have a single animated outer focus outline; native editing, selection, keyboard navigation and numeric input remain available.
+- Shared continuous quintic corner geometry, with a consistent radius hierarchy for cards, controls, menus, previews and gallery tiles. Square PDF pages and original image pixels are unaffected.
+- Inter Regular and Bold are embedded, with Vietnamese glyphs and DejaVu fallback for less common characters. The font license is bundled.
+- The original vector folded-paper ribbon monogram is used in the app and both Windows executables. The editable SVG and multi-resolution ICO are included in the source assets.
+- The Appearance menu follows the same spacing, palette, corners and animated control styling as the rest of the app. Short eased hover, press, focus and selection transitions extend across buttons, checkboxes, sliders, text/numeric fields, menu and modal entry, rows, color swatches, navigation, drop zones and status feedback. Native file dialogs and system-managed window decorations remain platform-styled.
+
+## What's new in 0.12.0 — Appearance and comparison zoom
+- One **Appearance** submenu replaces the separate language and theme rows in the sidebar. It contains Light/Dark mode, English/Vietnamese, and 12 accent palettes. Settings are remembered locally on Windows (existing preferences are retained). The selected palette applies throughout the app without recoloring PDF pages or image pixels, and safety warnings retain their semantic colors.
+- Ctrl + wheel in either comparison pane now uses egui's zoom input channel, keeping both views synchronized and zooming toward the pointer. Ordinary scrolling pans, dragging still pans, and Fit, 1:1 and plus/minus remain available. The existing fit-to-1600% zoom range and preview resolution limits are unchanged.
 
 ## What's new in 0.11.0 — Vietnamese interface, information popups and thumbnail gallery
 - **Switch language** is directly above the light/dark mode control in the sidebar. Switch between English and Vietnamese without resetting the selected tool, queued files or settings. The choice is remembered on Windows. Vietnamese labels use a bundled font fallback. Windows-owned dialogs, some third-party diagnostic details, and the optional command-line program may still use English. The page-range syntax and actual document contents are unchanged.
@@ -168,6 +179,7 @@ cargo build --release --locked --bins
 For GNU use a matching MinGW toolchain with windres on PATH (or set WINDRES to the resource compiler path) and cargo build --release --locked --target x86_64-pc-windows-gnu --bins.
 
 ## Validation
+- v0.12.0: 24 Rust tests and eight independent regression suites passed. Headless interaction tests drive Ctrl-wheel events over both image and PDF comparison panes, verify pointer anchoring, shared zoom, normal pan, and no zoom outside the preview. Appearance interactions verify theme/color/language changes and preserved queues. Light/dark and minimum-size Vietnamese layouts were inspected. Windows PE icon resources verified; native Windows runtime is not tested.
 - v0.11.0: 23 Rust tests and eight independent regression suites passed. Headless layout tests include bilingual switching, asynchronous thumbnail loading, queue preservation, and information/comparison controls. Windows binaries were cross-compiled and their icon resources verified; native Windows execution remains untested.
 - v0.10.0: 22 Rust tests and eight independent regression suites passed. Metadata tests verify exact lossless JPEG pixels, EXIF orientation, ICC, PNG alpha, PDF page text and rendered pixels, PDF Info/XMP stripping, attachment/bookmark retention, signature protection and auxiliary-payload protection. Comparison uses the same compression engine and temporary results; headless interaction and screenshot checks cover the new controls. Windows executables are cross-compiled, not tested on a Windows desktop.
 - v0.9.0: 20 Rust tests and seven independent regression suites, including exact decoded JPEG pixel equality for baseline/progressive, all standard sampling modes and restart markers, grayscale and CMYK, EXIF, and DCT image streams inside PDFs. Real RGB ICCBased PDF image test confirms lossy preset reduces size while preserving text and geometry. Both Windows executables were cross-compiled; native Windows runtime testing is outstanding. Headless screenshots show real egui layouts.

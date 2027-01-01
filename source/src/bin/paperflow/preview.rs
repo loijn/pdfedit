@@ -109,10 +109,20 @@ fn draw(
         }
     }
 }
-fn screenshot(path: &Path, mut app: Paperflow, width: u32, height: u32) -> Result<()> {
+fn screenshot(
+    path: &Path,
+    mut app: Paperflow,
+    width: u32,
+    height: u32,
+    menu: bool,
+    focus: bool,
+) -> Result<()> {
     let ctx = egui::Context::default();
     style(&ctx);
     ctx.set_pixels_per_point(1.0);
+    if menu {
+        ctx.memory_mut(|m| m.open_popup(egui::Id::new(appearance::MENU_ID)));
+    }
     if app.comparison.open && app.tool.compression() && !app.files.is_empty() {
         let opts = ComparisonOptions {
             pdf: app.tool == Tool::CompressPdf,
@@ -182,6 +192,13 @@ fn screenshot(path: &Path, mut app: Paperflow, width: u32, height: u32) -> Resul
             ..Default::default()
         };
         let output = ctx.run(raw, |c| app.render(c));
+        if focus && i == 3 {
+            if let Some((_, _, id)) =
+                ctx.data(|d| d.get_temp::<(Rect, Rect, egui::Id)>(egui::Id::new("last-text-field")))
+            {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+        }
         apply_textures(&mut textures, &output.textures_delta);
         final_output = Some(output);
         if app.tool == Tool::CompressImages && app.gallery.working() {
@@ -205,6 +222,9 @@ pub(super) fn main() -> Result<()> {
     let mut app = Paperflow::new();
     app.dark = args.iter().any(|s| s == "--dark");
     app.vietnamese = args.iter().any(|s| s == "--vi");
+    if let Some(name) = args.iter().find_map(|s| s.strip_prefix("--accent=")) {
+        app.accent = Accent::parse(name);
+    }
     let mode = args.get(2).map(String::as_str).unwrap_or("merge");
     if matches!(
         mode,
@@ -366,9 +386,19 @@ pub(super) fn main() -> Result<()> {
             app.first = "10".into();
         }
     }
+    if args.iter().any(|s| s == "--empty-output") {
+        app.output.clear();
+    }
     let width = args.get(3).map(|s| s.parse()).transpose()?.unwrap_or(1180);
     let height = args.get(4).map(|s| s.parse()).transpose()?.unwrap_or(790);
-    screenshot(Path::new(&args[1]), app, width, height)
+    screenshot(
+        Path::new(&args[1]),
+        app,
+        width,
+        height,
+        args.iter().any(|s| s == "--appearance"),
+        args.iter().any(|s| s == "--focus-output"),
+    )
 }
 
 #[cfg(test)]
@@ -410,6 +440,110 @@ mod tests {
             t + 0.016,
         );
     }
+    fn appearance_click(app: &mut Paperflow, ctx: &egui::Context, key: &'static str, t: f64) {
+        let rect = ctx
+            .data(|d| d.get_temp::<Rect>(egui::Id::new(key)))
+            .expect(key);
+        click(app, ctx, rect.center(), t);
+        frame(app, ctx, vec![], t + 0.05);
+        frame(app, ctx, vec![], t + 0.08);
+    }
+    fn open_appearance(app: &mut Paperflow, ctx: &egui::Context, t: f64) {
+        appearance_click(app, ctx, "appearance-button", t);
+        assert!(ctx.memory(|m| m.is_popup_open(egui::Id::new(appearance::MENU_ID))));
+    }
+    #[test]
+    fn comparison_ctrl_wheel_zoom_and_pan_on_both_panes() {
+        let dir = tempfile::tempdir().unwrap();
+        let input_image = dir.path().join("zoom.png");
+        image::RgbImage::from_fn(720, 720, |x, y| {
+            image::Rgb([(x % 255) as u8, (y % 255) as u8, 80])
+        })
+        .save(&input_image)
+        .unwrap();
+        let input_pdf = dir.path().join("zoom.pdf");
+        let mut pdf = lopdf::Document::with_version("1.7");
+        let pages = pdf.new_object_id();
+        let page = pdf.add_object(lopdf::dictionary! {"Type"=>"Page","Parent"=>pages,"MediaBox"=>lopdf::Object::Array(vec![0.into(),0.into(),300.into(),300.into()]),"Resources"=>lopdf::dictionary!{}});
+        pdf.objects.insert(pages,lopdf::Object::Dictionary(lopdf::dictionary!{"Type"=>"Pages","Kids"=>lopdf::Object::Array(vec![lopdf::Object::Reference(page)]),"Count"=>1}));
+        let catalog = pdf.add_object(lopdf::dictionary! {"Type"=>"Catalog","Pages"=>pages});
+        pdf.trailer.set("Root", catalog);
+        pdf.save(&input_pdf).unwrap();
+        let wheel = |delta: f32, ctrl: bool| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0., delta),
+            modifiers: if ctrl {
+                egui::Modifiers::CTRL
+            } else {
+                egui::Modifiers::NONE
+            },
+        };
+        for (source, tool) in [
+            (input_image, Tool::CompressImages),
+            (input_pdf, Tool::CompressPdf),
+        ] {
+            let ctx = egui::Context::default();
+            style(&ctx);
+            let mut app = Paperflow::new();
+            app.select_tool(tool);
+            app.add_paths([source.clone()]);
+            let opts = ComparisonOptions {
+                pdf: tool == Tool::CompressPdf,
+                mode: paperflow::compress::Mode::Lossless,
+                strip: false,
+            };
+            app.comparison.mock_prepare(source, opts, &ctx).unwrap();
+            let mut t = 0.;
+            for _ in 0..6 {
+                frame(&mut app, &ctx, vec![], t);
+                t += 0.02;
+            }
+            let (views, start, z, _) = app.comparison.test_geometry();
+            assert_eq!(z, 1.);
+            let mut settle = |app: &mut Paperflow, events: Vec<egui::Event>| {
+                frame(app, &ctx, events, t);
+                t += 0.02;
+                for _ in 0..25 {
+                    frame(app, &ctx, vec![], t);
+                    t += 0.02;
+                }
+            };
+            let pointer = views[0].center() + vec2(15., -15.);
+            let uv = (pointer - start[0].min) / start[0].size();
+            settle(
+                &mut app,
+                vec![egui::Event::PointerMoved(pointer), wheel(180., true)],
+            );
+            let (_, zoomed, z, _) = app.comparison.test_geometry();
+            assert!(z > 1.3, "Ctrl-wheel must zoom");
+            assert!((uv - (pointer - zoomed[0].min) / zoomed[0].size()).length() < 0.035);
+            assert!((zoomed[0].size() - zoomed[1].size()).length() < 0.01);
+            let pointer2 = views[1].center();
+            settle(
+                &mut app,
+                vec![egui::Event::PointerMoved(pointer2), wheel(100., true)],
+            );
+            let (_, second, z2, focus) = app.comparison.test_geometry();
+            assert!(z2 > z);
+            assert!((second[0].size() - second[1].size()).length() < 0.01);
+            settle(&mut app, vec![wheel(-80., false)]);
+            let (_, _, z3, panned) = app.comparison.test_geometry();
+            assert_eq!(z3, z2);
+            assert!(panned.y > focus.y + 0.01, "Normal wheel pans");
+            settle(&mut app, vec![wheel(-180., true)]);
+            let (_, _, z4, _) = app.comparison.test_geometry();
+            assert!(z4 < z3);
+            settle(
+                &mut app,
+                vec![egui::Event::PointerMoved(pos2(6., 6.)), wheel(200., true)],
+            );
+            assert_eq!(
+                app.comparison.test_geometry().2,
+                z4,
+                "Outside comparison must not zoom"
+            );
+        }
+    }
     #[test]
     fn compression_controls_open_info_and_comparison() {
         let dir = tempfile::tempdir().unwrap();
@@ -430,7 +564,12 @@ mod tests {
         assert!(ctx.memory(|m| m.any_popup_open()));
         click(&mut app, &ctx, pos2(350., 80.), 0.4);
         assert!(!ctx.memory(|m| m.any_popup_open()));
-        click(&mut app, &ctx, pos2(827., 246.), 0.6);
+        frame(&mut app, &ctx, vec![], 0.5);
+        frame(&mut app, &ctx, vec![], 0.55);
+        let strip = ctx
+            .data(|d| d.get_temp::<Rect>(egui::Id::new(("test-control", "Strip metadata"))))
+            .unwrap();
+        click(&mut app, &ctx, strip.center(), 0.6);
         assert!(app.strip_metadata);
         assert!(matches!(
             app.job().unwrap().operation,
@@ -439,7 +578,10 @@ mod tests {
                 ..
             }
         ));
-        click(&mut app, &ctx, pos2(981., 288.), 0.8);
+        let preview = ctx
+            .data(|d| d.get_temp::<Rect>(egui::Id::new(("test-control", "Preview comparison…"))))
+            .unwrap();
+        click(&mut app, &ctx, preview.center(), 0.8);
         assert!(app.comparison.open, "preview button should open modal");
         for i in 0..100 {
             frame(&mut app, &ctx, vec![], 1.0 + i as f64 * 0.02);
@@ -472,9 +614,8 @@ mod tests {
         app.select_tool(Tool::CompressImages);
         app.add_paths([a.clone(), b.clone()]);
         frame(&mut app, &ctx, vec![], 0.);
-        // Language is immediately above the existing appearance toggle.
-        click(&mut app, &ctx, pos2(90., 653.), 0.1);
-        frame(&mut app, &ctx, vec![], 0.2);
+        open_appearance(&mut app, &ctx, 0.1);
+        appearance_click(&mut app, &ctx, "Tiếng Việt", 0.22);
         assert!(app.vietnamese);
         assert_eq!(Tool::CompressImages.info().heading, "Nén ảnh");
         for i in 0..100 {
@@ -486,8 +627,9 @@ mod tests {
         }
         assert_eq!(app.gallery.test_loaded(), 2);
         assert_eq!(app.job().unwrap().files, vec![a, b]);
-        click(&mut app, &ctx, pos2(90., 653.), 2.6);
-        frame(&mut app, &ctx, vec![], 2.8);
+        appearance_click(&mut app, &ctx, "English", 2.6);
+        click(&mut app, &ctx, pos2(400., 80.), 2.8);
+        frame(&mut app, &ctx, vec![], 2.9);
         assert!(!app.vietnamese);
         assert_eq!(Tool::CompressImages.info().heading, "Compress images");
         app.select_tool(Tool::MergeXml);
@@ -502,9 +644,18 @@ mod tests {
         let mut app = Paperflow::new();
         frame(&mut app, &ctx, vec![], 0.0);
         assert!(!ctx.style().visuals.dark_mode);
-        // Toggle in sidebar; theme updates on the next frame.
-        click(&mut app, &ctx, pos2(95., 690.), 0.1);
-        frame(&mut app, &ctx, vec![], 0.3);
+        open_appearance(&mut app, &ctx, 0.1);
+        appearance_click(&mut app, &ctx, "Dark mode", 0.22);
+        appearance_click(&mut app, &ctx, "Violet", 0.36);
+        assert_eq!(app.accent, Accent::Violet);
+        assert_eq!(
+            ctx.style().visuals.selection.stroke.color,
+            Accent::Violet.colors().1
+        );
+        assert_eq!(Accent::parse("violet"), Accent::Violet);
+        assert_eq!(Accent::parse("bad"), Accent::Teal);
+        click(&mut app, &ctx, pos2(400., 80.), 0.5);
+        assert!(!ctx.memory(|m| m.any_popup_open()));
         assert!(app.dark && ctx.style().visuals.dark_mode);
         assert_ne!(card_color(), Color32::WHITE);
         app.select_tool(Tool::CompressPdf);
@@ -657,13 +808,22 @@ mod tests {
                         assert!(screen.contains_rect(preview), "preview {preview:?} outside {screen:?}; actual context {:?}, {zoom} {size:?} dpi {dpi}, step {step}", ctx.screen_rect());
                         assert!(screen.contains_rect(list), "list {list:?} outside {screen:?}; actual context {:?}, {zoom} {size:?} dpi {dpi}, step {step}", ctx.screen_rect());
                         assert!(preview.right() < list.left());
+                        let brand_texture = ctx
+                            .data(|d| {
+                                d.get_temp::<egui::TextureHandle>(egui::Id::new(
+                                    "paperflow-brand-texture",
+                                ))
+                            })
+                            .map(|tex| tex.id());
                         let primitives = ctx.tessellate(out.shapes, out.pixels_per_point);
                         let mut page_mesh = 0;
                         for p in primitives {
                             if let egui::epaint::Primitive::Mesh(mesh) = p.primitive {
-                                // Font atlas is Managed(0); the only other rendered
-                                // texture in this mocked editor is the PDF page.
-                                if mesh.texture_id != egui::TextureId::Managed(0) {
+                                // Exclude the font atlas and new brand icon;
+                                // all other textures are the PDF page/tiles.
+                                if mesh.texture_id != egui::TextureId::Managed(0)
+                                    && Some(mesh.texture_id) != brand_texture
+                                {
                                     assert!(preview.expand(0.1).contains_rect(p.clip_rect),
                                         "page spill at {zoom}, {size:?}, {dpi}: {:?} vs {preview:?}", p.clip_rect);
                                     if zoom == "page" {
