@@ -1127,22 +1127,36 @@ fn glyph(p: &egui::Painter, c: egui::Pos2, t: Tool, color: Color32) {
             line(1., 5., 1., 1.);
         }
         Tool::Rotate => {
-            // A classic clockwise arc and right-angle arrowhead, meeting at one
-            // exact point. Avoid tiny diagonal barbs at sidebar icon sizes.
-            let start = 0.48_f32;
-            let end = std::f32::consts::TAU - 0.66;
-            let points: Vec<_> = (0..=40)
+            // At 16–18 px the two stroked arrowhead arms produced a visible
+            // seam and an awkward extra corner. Use a mathematically circular
+            // arc terminating inside one symmetric filled, tangent arrowhead.
+            let dpi = p.ctx().pixels_per_point();
+            let center = pos2(
+                ((c.x - 0.65) * dpi).round() / dpi,
+                (c.y * dpi).round() / dpi,
+            );
+            let radius = 6.45;
+            let stroke = Stroke::new(1.55_f32, color);
+            let start = 0.73_f32;
+            let end = std::f32::consts::TAU - 0.12;
+            let points: Vec<_> = (0..=64)
                 .map(|i| {
-                    let a = start + (end - start) * (i as f32 / 40.);
-                    c + vec2(a.cos(), a.sin()) * 6.9
+                    let a = start + (end - start) * (i as f32 / 64.);
+                    center + vec2(a.cos(), a.sin()) * radius
                 })
                 .collect();
-            let tip = *points.last().unwrap();
-            let stroke = Stroke::new(1.55_f32, color);
+            let first = points[0];
+            let joint = *points.last().unwrap();
+            let tangent = vec2(-end.sin(), end.cos());
+            let normal = vec2(tangent.y, -tangent.x);
+            let tip = joint + tangent * 1.5;
+            let base = joint - tangent * 3.1;
             p.add(egui::Shape::line(points, stroke));
-            p.add(egui::Shape::line(
-                vec![tip + vec2(0., -4.3), tip, tip + vec2(-4.3, 0.)],
-                stroke,
+            p.circle_filled(first, stroke.width * 0.5, color);
+            p.add(egui::Shape::convex_polygon(
+                vec![tip, base + normal * 2.65, base - normal * 2.65],
+                color,
+                Stroke::NONE,
             ));
         }
         Tool::Mix => {

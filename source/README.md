@@ -1,5 +1,9 @@
-# Paper 0.16.0 — native Rust PDF, image and XML workbench
+# Paper 0.16.1 — native Rust PDF, image and XML workbench
 An independent Windows PDF, image and XML utility written in Rust, with a graphical app and optional command-line program. It does not use PDFsam's code, copy its interface, or require Java.
+
+## What's new in 0.16.1
+- Refined the Rotate pages sidebar glyph with a pixel-aligned circular arc, rounded tail, and one symmetric tangent arrowhead at small sizes.
+- No operation or processing changes.
 
 ## What's new in 0.16.0
 - Connected clockwise rotation glyph, animated Appearance hover, and idle-fading scrollbars in reserved gutters.
@@ -219,6 +223,6 @@ The bundled DejaVu Sans font license is included with the source assets and thir
 
 ### Windows setup
 
-Run the standalone `Paper_Setup_v0.16.0_Windows_x64.exe` to install Paper for the current Windows account. Setup installs both executables in `%LOCALAPPDATA%\Programs\Paper`, adds a Start menu shortcut, and registers an uninstaller in Windows Settings > Apps. The preferences folder (`%LOCALAPPDATA%\Paper`) is retained on uninstall. Setup does not need administrator access or network connectivity. It is **unsigned**: a new unsigned download can still trigger Microsoft Defender SmartScreen. No security policies or trusted certificates are added or changed.
+Run the standalone `Paper_Setup_v0.16.1_Windows_x64.exe` to install Paper for the current Windows account. Setup installs both executables in `%LOCALAPPDATA%\Programs\Paper`, adds a Start menu shortcut, and registers an uninstaller in Windows Settings > Apps. The preferences folder (`%LOCALAPPDATA%\Paper`) is retained on uninstall. Setup does not need administrator access or network connectivity. It is **unsigned**: a new unsigned download can still trigger Microsoft Defender SmartScreen. No security policies or trusted certificates are added or changed.
 
 To rebuild the setup from source, compile Paper's Windows binaries first, then run `python installer/build_installer.py --release target/x86_64-pc-windows-gnu/release --output Paper_Setup.exe` with MinGW-w64 available. The setup embeds the app and command-line executables, documentation, notices and a native uninstaller.

@@ -13,7 +13,7 @@
 #include <wchar.h>
 
 #define N 4096
-#define VERSION L"0.16.0"
+#define VERSION L"0.16.1"
 #define REGKEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Paper.DocumentWorkbench"
 #define MARKER "Paper.DocumentWorkbench.Installation.1\n"
 static const wchar_t *files[] = {L"paper.exe", L"paper-cli.exe", L"README.md", L"LICENSE", L"third-party-notices.zip", L".paper-owner"};

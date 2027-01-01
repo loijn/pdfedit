@@ -13,7 +13,7 @@ args = parser.parse_args()
 release = args.release.resolve()
 output = args.output.resolve()
 version = re.search(r'^version = "([^"]+)"', (root/'Cargo.toml').read_text(), re.M)[1]
-assert version == "0.16.0", "Update version fields in paper_setup.c and manifest before releasing."
+assert version == "0.16.1", "Update version fields in paper_setup.c and manifest before releasing."
 cc = os.environ.get("CC", "x86_64-w64-mingw32-gcc")
 windres = os.environ.get("WINDRES", "x86_64-w64-mingw32-windres")
 for name in ("paper.exe","paper-cli.exe"):
