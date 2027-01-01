@@ -111,19 +111,65 @@ fn render_pair(prepared: Arc<Prepared>, page: usize, max: u32) -> Result<Rendere
         stamp: None,
     })
 }
+// Match the framebuffer's previous white-backdrop blend, but make the
+// display texture opaque before painting. Per-tile backdrop rectangles used
+// to draw an anti-aliased white fringe over already painted adjacent tiles.
+fn opaque_image(im: &image::RgbaImage) -> egui::ColorImage {
+    let mut image = color_image(im);
+    for c in &mut image.pixels {
+        if c.a() != 255 {
+            *c = Color32::WHITE.blend(*c);
+        }
+    }
+    image
+}
+// A two-source-pixel bleed ensures the bilinear filter samples the real
+// neighbouring image pixels at tile edges, rather than clamping at each crop.
+fn image_tile(im: &image::RgbaImage, r: Region) -> Result<egui::ColorImage> {
+    r.validate()?;
+    anyhow::ensure!(
+        im.dimensions() == (r.full[0], r.full[1]),
+        "Image tile grid changed"
+    );
+    let p = r.padded();
+    Ok(opaque_image(
+        &image::imageops::crop_imm(im, p.origin[0], p.origin[1], p.size[0], p.size[1]).to_image(),
+    ))
+}
+fn image_tile_geometry(image: Rect, r: Region) -> (Rect, Rect) {
+    let full = vec2(r.full[0] as f32, r.full[1] as f32);
+    let pos = |x: u32, y: u32| image.min + vec2(x as f32, y as f32) / full * image.size();
+    // Both neighbours calculate their shared edge from the same source
+    // coordinate, rather than adding a separately rounded tile width.
+    let draw = Rect::from_min_max(
+        pos(r.origin[0], r.origin[1]),
+        pos(r.origin[0] + r.size[0], r.origin[1] + r.size[1]),
+    );
+    let p = r.padded();
+    let extent = vec2(p.size[0] as f32, p.size[1] as f32);
+    let offset = vec2(
+        (r.origin[0] - p.origin[0]) as f32,
+        (r.origin[1] - p.origin[1]) as f32,
+    );
+    let uv = Rect::from_min_max(
+        (offset / extent).to_pos2(),
+        ((offset + vec2(r.size[0] as f32, r.size[1] as f32)) / extent).to_pos2(),
+    );
+    (draw, uv)
+}
 fn base(im: &image::RgbaImage) -> egui::ColorImage {
     let (w, h) = im.dimensions();
     if w.max(h) > BASE_EDGE {
         let scale = BASE_EDGE as f64 / w.max(h) as f64;
         // Quick whole-frame overview; full detail stays in decoded source
         // pixels and will be uploaded only for visible areas.
-        color_image(&image::imageops::thumbnail(
+        opaque_image(&image::imageops::thumbnail(
             im,
             (w as f64 * scale).round().max(1.) as u32,
             (h as f64 * scale).round().max(1.) as u32,
         ))
     } else {
-        color_image(im)
+        opaque_image(im)
     }
 }
 fn prepare_progress(
@@ -437,20 +483,12 @@ impl Comparison {
                 },
                 |source, key: CompareTile, cancel| {
                     let r = key.region;
-                    let im = match source {
-                        TileSource::Pdf(pdf) => {
-                            pdf[key.side].render_region_cancellable(key.page, r, cancel)?
-                        }
-                        TileSource::Image(images) => image::imageops::crop_imm(
-                            &*images[key.side],
-                            r.origin[0],
-                            r.origin[1],
-                            r.size[0],
-                            r.size[1],
-                        )
-                        .to_image(),
-                    };
-                    Ok(color_image(&im))
+                    match source {
+                        TileSource::Pdf(pdf) => pdf[key.side]
+                            .render_region_cancellable(key.page, r, cancel)
+                            .map(|im| color_image(&im)),
+                        TileSource::Image(images) => image_tile(&images[key.side], r),
+                    }
                 },
             ));
             self.detail_context = Some(r.prepared.clone());
@@ -687,6 +725,11 @@ impl Comparison {
             };
             let pdf = ready.settings.pdf;
             let limit = ui.input(|i| i.max_texture_side);
+            let limit = if pdf {
+                limit
+            } else {
+                limit.saturating_sub(4).max(1)
+            };
             // PDF: render at the exact display scale (3x sampling); images:
             // use full decoded source pixels only where visible. The GPU
             // scales these losslessly from the cached source-resolution tile.
@@ -716,28 +759,17 @@ impl Comparison {
                     region: k.region,
                 };
                 if let Some(t) = self.detail.get(&key) {
-                    let r = if pdf {
-                        region_rect(image, k.region, dpi)
-                    } else {
-                        let Region { full, origin, size } = k.region;
-                        let full = vec2(full[0] as f32, full[1] as f32);
-                        Rect::from_min_size(
-                            image.min
-                                + vec2(origin[0] as f32, origin[1] as f32) / full * image.size(),
-                            vec2(size[0] as f32, size[1] as f32) / full * image.size(),
+                    let (r, uv) = if pdf {
+                        (
+                            region_rect(image, k.region, dpi),
+                            Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
                         )
+                    } else {
+                        image_tile_geometry(image, k.region)
                     };
-                    // Transparent source pixels must blend against the same
-                    // white backdrop, not over a second copy of themselves.
-                    if !pdf {
-                        p.rect_filled(r, 0., Color32::WHITE);
-                    }
-                    p.image(
-                        t.id(),
-                        r,
-                        Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
-                        Color32::WHITE,
-                    );
+                    // One opaque textured quad. No per-tile white fill, stroke
+                    // or AA edge that could paint over a neighbouring tile.
+                    p.image(t.id(), r, uv, Color32::WHITE);
                     self.touch_detail(key);
                 } else if !self.failed_detail.contains(&key) {
                     missing.push(key);
@@ -1069,7 +1101,12 @@ impl Comparison {
                     if let Some(pool) = &self.detail_pool {
                         let mut remaining = DETAIL_CACHE_BYTES / 2;
                         missing.retain(|k| {
-                            let bytes = k.region.size[0] as usize * k.region.size[1] as usize * 4;
+                            let region = if self.ready.as_ref().is_some_and(|p| p.settings.pdf) {
+                                k.region
+                            } else {
+                                k.region.padded()
+                            };
+                            let bytes = region.size[0] as usize * region.size[1] as usize * 4;
                             if bytes > remaining {
                                 false
                             } else {
@@ -1154,6 +1191,10 @@ impl Comparison {
         self.tex.is_some() && self.ready.as_ref().is_some_and(|p| p.output.is_file())
     }
     #[cfg(not(windows))]
+    pub(super) fn mock_zoom(&mut self, zoom: f32) {
+        self.set_zoom(zoom);
+    }
+    #[cfg(not(windows))]
     pub fn mock_prepare(
         &mut self,
         path: PathBuf,
@@ -1170,6 +1211,157 @@ impl Comparison {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn adjacent_image_tiles_share_edges_and_bilinear_source_pixels() {
+        // Deliberately vary colour and alpha on both axes, including around
+        // the exact centre tile boundaries. The padded tile must sample the
+        // same pixels as a single unbroken source texture.
+        let im = image::RgbaImage::from_fn(1031, 1027, |x, y| {
+            image::Rgba([
+                (x % 251) as u8,
+                (y % 253) as u8,
+                ((x + y) % 249) as u8,
+                if (x + y) % 3 == 0 { 128 } else { 255 },
+            ])
+        });
+        let a = Region {
+            full: [1031, 1027],
+            origin: [0, 0],
+            size: [512, 512],
+        };
+        let b = Region {
+            origin: [512, 0],
+            ..a
+        };
+        let c = Region {
+            origin: [0, 512],
+            ..a
+        };
+        let d = Region {
+            origin: [1024, 1024],
+            size: [7, 3],
+            ..a
+        };
+        let full = opaque_image(&im);
+        for zoom in [1., 1.25, 3.73, 9.03, 16.] {
+            let image = Rect::from_min_size(pos2(-1573.11, 23.731), vec2(831.37, 827.21) * zoom);
+            let (ra, uva) = image_tile_geometry(image, a);
+            let (rb, uvb) = image_tile_geometry(image, b);
+            let (rc, uvc) = image_tile_geometry(image, c);
+            assert_eq!(ra.max.x, rb.min.x);
+            assert_eq!(ra.max.y, rc.min.y);
+            assert_eq!(ra.min.y, rb.min.y);
+            assert_eq!(ra.min.x, rc.min.x);
+            for (r, uv) in [
+                (a, uva),
+                (b, uvb),
+                (c, uvc),
+                (d, image_tile_geometry(image, d).1),
+            ] {
+                let tile = image_tile(&im, r).unwrap();
+                let padded = r.padded();
+                assert_eq!(tile.size, padded.size.map(|n| n as usize));
+                assert!(tile.pixels.iter().all(|c| c.a() == 255));
+                for i in 0..2 {
+                    assert!(
+                        (uv.min[i] * tile.size[i] as f32 - (r.origin[i] - padded.origin[i]) as f32)
+                            .abs()
+                            < 0.001
+                    );
+                    assert!(
+                        (uv.max[i] * tile.size[i] as f32
+                            - (r.origin[i] + r.size[i] - padded.origin[i]) as f32)
+                            .abs()
+                            < 0.001
+                    );
+                }
+                // Check a band of texels either side of all tile edges, including
+                // the 2px bleed: real source texels, not repeated edge colors.
+                for y in 0..padded.size[1] {
+                    for x in 0..padded.size[0] {
+                        if x >= 4 && x + 4 < padded.size[0] && y >= 4 && y + 4 < padded.size[1] {
+                            continue;
+                        }
+                        let idx = y as usize * tile.size[0] + x as usize;
+                        let src_idx = (y + padded.origin[1]) as usize * full.size[0]
+                            + (x + padded.origin[0]) as usize;
+                        assert_eq!(tile.pixels[idx], full.pixels[src_idx]);
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn high_zoom_comparison_paints_no_per_tile_white_backdrops() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("dark.png");
+        // 1600px forces progressive refinement above the 1200px overview.
+        image::RgbaImage::from_pixel(1600, 1000, image::Rgba([35, 35, 35, 255]))
+            .save(&src)
+            .unwrap();
+        let ctx = egui::Context::default();
+        let mut c = Comparison::default();
+        c.mock_prepare(
+            src,
+            Options {
+                pdf: false,
+                mode: Mode::Lossless,
+                strip: false,
+            },
+            &ctx,
+        )
+        .unwrap();
+        c.set_zoom(9.03);
+        // Put the intersection of four tiles at the centre of each pane, as
+        // in the reported 903% zoom case.
+        c.focus = vec2(512. / 1600., 512. / 1000.);
+        let panes = [
+            Rect::from_min_size(pos2(10., 35.), vec2(420., 300.)),
+            Rect::from_min_size(pos2(443., 35.), vec2(420., 300.)),
+        ];
+        let mut last = None;
+        let start = Instant::now();
+        for i in 0..120 {
+            c.poll(&ctx);
+            let mut missing = Vec::new();
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(900., 400.))),
+                time: Some(i as f64 / 60.),
+                ..Default::default()
+            };
+            let out = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    for (side, pane) in panes.iter().copied().enumerate() {
+                        c.paint_view(ui, pane, side, 0., &mut missing);
+                    }
+                });
+            });
+            if missing.is_empty() && c.detail.len() >= 8 {
+                last = Some(out);
+                break;
+            }
+            c.detail_pool.as_ref().unwrap().set(&missing);
+            thread::sleep(Duration::from_millis(5));
+            assert!(start.elapsed() < Duration::from_secs(5));
+        }
+        let out = last.expect("both panes must load four visible high-detail tiles");
+        let white_rects = out
+            .shapes
+            .iter()
+            .filter(|s| matches!(&s.shape,egui::Shape::Rect(r) if r.fill==Color32::WHITE))
+            .count();
+        // Only the two whole-image backgrounds; the old bug painted an
+        // additional antialiased white rectangle beneath every refined tile.
+        assert_eq!(white_rects, 2);
+        let textures: HashSet<_> = c.detail.values().map(|t| t.id()).collect();
+        let visible_tiles = out
+            .shapes
+            .iter()
+            .filter(|s| matches!(&s.shape,egui::Shape::Mesh(m) if textures.contains(&m.texture_id)))
+            .count();
+        assert!(visible_tiles >= 8);
+    }
+
     #[test]
     fn comparison_refines_visible_tiles_and_reuses_pdf_pages() {
         let dir = tempfile::tempdir().unwrap();

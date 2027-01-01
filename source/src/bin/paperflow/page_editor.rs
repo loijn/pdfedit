@@ -1624,9 +1624,15 @@ pub(super) fn visible_regions(
     keys
 }
 pub(super) fn region_rect(paper: Rect, r: Region, dpi: f32) -> Rect {
-    Rect::from_min_size(
+    // Derive both ends from the same grid; adjacent tiles share exactly
+    // the same floating-point coordinate at fractional display scales.
+    Rect::from_min_max(
         paper.min + vec2(r.origin[0] as f32, r.origin[1] as f32) / dpi,
-        vec2(r.size[0] as f32, r.size[1] as f32) / dpi,
+        paper.min
+            + vec2(
+                (r.origin[0] + r.size[0]) as f32,
+                (r.origin[1] + r.size[1]) as f32,
+            ) / dpi,
     )
 }
 pub(super) fn snap_to_pixels(rect: Rect, dpi: f32) -> Rect {

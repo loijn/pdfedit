@@ -491,9 +491,9 @@ pub(super) fn brand_icon(ui: &Ui, rect: Rect) {
         .round()
         .clamp(16., 256.) as u32;
     let key = egui::Id::new("paperflow-brand-texture");
-    // Upload one antialiased raster at the actual physical size. Directly
-    // minifying a 512px texture with bilinear filtering samples only 4 pixels
-    // and aliases fine contours. The source is the new 1024px vector raster.
+    // The unboxed sidebar mark uses a flat mint alpha mask, averaged
+    // directly down to the physical display size. No gradient, frame, or
+    // Lanczos ringing around transparent edges.
     let tex = ui
         .ctx()
         .data(|d| d.get_temp::<(u32, egui::TextureHandle)>(key))
@@ -501,20 +501,31 @@ pub(super) fn brand_icon(ui: &Ui, rect: Rect) {
         .map(|(_, tex)| tex)
         .unwrap_or_else(|| {
             let master =
-                image::load_from_memory(include_bytes!("../../../assets/paperflow-icon.png"))
-                    .expect("embedded vector icon")
+                image::load_from_memory(include_bytes!("../../../assets/paperflow-brand.png"))
+                    .expect("embedded flat vector mark")
                     .to_rgba8();
-            let im = image::imageops::resize(
-                &master,
-                pixels,
-                pixels,
-                image::imageops::FilterType::Lanczos3,
-            );
-            let tex = ui.ctx().load_texture(
-                "Paperflow brand",
-                super::preview_tiles::color_image(&im),
-                egui::TextureOptions::LINEAR,
-            );
+            // Average alpha coverage (a single solid colour, not a shaded
+            // bitmap); use the same RGB for each edge pixel.
+            let alpha = image::GrayImage::from_fn(master.width(), master.height(), |x, y| {
+                image::Luma([master.get_pixel(x, y)[3]])
+            });
+            let mask = image::imageops::thumbnail(&alpha, pixels, pixels);
+            let im = egui::ColorImage {
+                size: [pixels as usize; 2],
+                pixels: mask
+                    .as_raw()
+                    .iter()
+                    .map(|&a| {
+                        // Glow composites in gamma space. Premultiply coverage
+                        // in that same space to avoid overshooting edge colours.
+                        let mix = |c: u32| ((c * a as u32 + 127) / 255) as u8;
+                        Color32::from_rgba_premultiplied(mix(119), mix(229), mix(200), a)
+                    })
+                    .collect(),
+            };
+            let tex = ui
+                .ctx()
+                .load_texture("Paperflow brand", im, egui::TextureOptions::LINEAR);
             ui.ctx()
                 .data_mut(|d| d.insert_temp(key, (pixels, tex.clone())));
             tex

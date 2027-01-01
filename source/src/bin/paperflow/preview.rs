@@ -201,6 +201,9 @@ fn screenshot(
         }
         apply_textures(&mut textures, &output.textures_delta);
         final_output = Some(output);
+        if app.comparison.open {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         if app.tool == Tool::CompressImages && app.gallery.working() {
             std::thread::sleep(Duration::from_millis(65));
         }
@@ -384,6 +387,14 @@ pub(super) fn main() -> Result<()> {
             app.select_tool(Tool::SplitSize);
             app.output = r"C:\Documents\PDF parts".into();
             app.first = "10".into();
+        }
+    }
+    if app.comparison.open {
+        if let Some(zoom) = args.iter().find_map(|s| {
+            s.strip_prefix("--zoom=")
+                .and_then(|z| z.parse::<f32>().ok())
+        }) {
+            app.comparison.mock_zoom(zoom / 100.);
         }
     }
     if args.iter().any(|s| s == "--empty-output") {

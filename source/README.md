@@ -1,5 +1,10 @@
-# Paperflow 0.14.0 — native Rust PDF, image and XML workbench
+# Paperflow 0.14.1 — native Rust PDF, image and XML workbench
 An independent Windows PDF, image and XML utility written in Rust, with a graphical app and optional command-line program. It does not use PDFsam's code, copy its interface, or require Java.
+
+## What's new in 0.14.1 — seamless comparison tiles and flat brand
+- Fixed bright lines between refined image comparison tiles at fractional zoom. Each tile is composited against the same white backdrop, includes a 2-pixel source bleed for seamless bilinear sampling, and shares exact boundary coordinates with neighbouring tiles. No per-tile white rectangle or outline is drawn. PDF tile boundaries also use shared endpoints. The existing parallel, progressive, cancellable renderer and bounded caches remain.
+- A completely flat mint monogram replaces the previous shaded logo. The sidebar uses the unboxed mark directly on its background, with exact-size antialiased alpha coverage and no surrounding rim or shadow. The executable and window/taskbar icons use the same flat monogram on a solid deep-teal tile, with seven independently sampled icon sizes. Editable SVG assets are bundled.
+- Exported image and PDF pixels, quality settings, document processing and compression behavior remain unchanged.
 
 ## What's new in 0.14.0 — faster progressive previews and sharper icons
 - The original comparison overview renders concurrently with actual compression, and original source pixels can be reused when changing compression settings if the source file is unchanged. The real temporary compressed file is still used, with actual measured size and savings. Both sides of PDF page navigation render concurrently; recently visited overview pairs are cached under a 48 MiB GPU budget.
