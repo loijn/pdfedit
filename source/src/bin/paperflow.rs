@@ -14,6 +14,8 @@ macro_rules! lf {
 
 #[path = "paperflow/page_editor.rs"]
 mod page_editor;
+#[path = "paperflow/preview_tiles.rs"]
+mod preview_tiles;
 use page_editor::PageEditor;
 #[path = "paperflow/compression_preview.rs"]
 mod compression_preview;
@@ -2535,7 +2537,7 @@ impl eframe::App for Paperflow {
 
 #[cfg(windows)]
 fn app_icon() -> egui::IconData {
-    let im = image::load_from_memory(include_bytes!("../../assets/paperflow-icon.png"))
+    let im = image::load_from_memory(include_bytes!("../../assets/paperflow-window-icon.png"))
         .expect("embedded icon")
         .to_rgba8();
     let (width, height) = im.dimensions();

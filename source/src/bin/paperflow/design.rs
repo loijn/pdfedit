@@ -486,29 +486,45 @@ pub(super) fn quality_slider(ui: &mut Ui, value: &mut u8) {
     });
 }
 pub(super) fn brand_icon(ui: &Ui, rect: Rect) {
+    let dpi = ui.ctx().pixels_per_point();
+    let pixels = (rect.width().min(rect.height()) * dpi)
+        .round()
+        .clamp(16., 256.) as u32;
     let key = egui::Id::new("paperflow-brand-texture");
+    // Upload one antialiased raster at the actual physical size. Directly
+    // minifying a 512px texture with bilinear filtering samples only 4 pixels
+    // and aliases fine contours. The source is the new 1024px vector raster.
     let tex = ui
         .ctx()
-        .data(|d| d.get_temp::<egui::TextureHandle>(key))
+        .data(|d| d.get_temp::<(u32, egui::TextureHandle)>(key))
+        .filter(|(size, _)| *size == pixels)
+        .map(|(_, tex)| tex)
         .unwrap_or_else(|| {
-            let image =
+            let master =
                 image::load_from_memory(include_bytes!("../../../assets/paperflow-icon.png"))
-                    .expect("embedded vector icon raster")
+                    .expect("embedded vector icon")
                     .to_rgba8();
+            let im = image::imageops::resize(
+                &master,
+                pixels,
+                pixels,
+                image::imageops::FilterType::Lanczos3,
+            );
             let tex = ui.ctx().load_texture(
                 "Paperflow brand",
-                egui::ColorImage::from_rgba_unmultiplied(
-                    [image.width() as usize, image.height() as usize],
-                    image.as_raw(),
-                ),
+                super::preview_tiles::color_image(&im),
                 egui::TextureOptions::LINEAR,
             );
-            ui.ctx().data_mut(|d| d.insert_temp(key, tex.clone()));
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(key, (pixels, tex.clone())));
             tex
         });
+    let min = rect.center() - vec2(pixels as f32, pixels as f32) / (2. * dpi);
+    let min = pos2((min.x * dpi).round() / dpi, (min.y * dpi).round() / dpi);
+    let draw = Rect::from_min_size(min, vec2(pixels as f32, pixels as f32) / dpi);
     ui.painter().image(
         tex.id(),
-        rect,
+        draw,
         Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
         Color32::WHITE,
     );

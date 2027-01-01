@@ -62,7 +62,11 @@ pub fn resolve_detail(
                         + (x0 + x * samples + dx) as usize * 4;
                     let a = raw[i + 3] as u32;
                     for c in 0..3 {
-                        rgb[c] += (raw[i + c] as u32 * a + 255 * (255 - a) + 127) / 255;
+                        rgb[c] += if a == 255 {
+                            raw[i + c] as u32
+                        } else {
+                            (raw[i + c] as u32 * a + 255 * (255 - a) + 127) / 255
+                        };
                     }
                 }
             }
@@ -130,11 +134,22 @@ impl Renderer {
         )
     }
     pub fn render_region(&self, index: usize, region: Region) -> Result<image::RgbaImage> {
+        self.render_region_cancellable(index, region, &std::sync::atomic::AtomicBool::new(false))
+    }
+    pub fn render_region_cancellable(
+        &self,
+        index: usize,
+        region: Region,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<image::RgbaImage> {
+        use std::sync::atomic::Ordering;
+        anyhow::ensure!(!cancel.load(Ordering::Relaxed), "Preview superseded");
         region.validate()?;
         let p = region.padded();
         let s = DETAIL_SAMPLES;
         let page = (index + 1).to_string();
-        let output = std::process::Command::new("pdftoppm")
+        let mut command = std::process::Command::new("pdftoppm");
+        command
             .args([
                 "-f",
                 &page,
@@ -156,9 +171,9 @@ impl Renderer {
                 "-singlefile",
                 "-png",
             ])
-            .arg(&self.path)
-            .output()
-            .context("Running cropped PDF renderer")?;
+            .arg(&self.path);
+        let output =
+            cancellable_output(&mut command, cancel).context("Running cropped PDF renderer")?;
         anyhow::ensure!(
             output.status.success(),
             "PDF crop failed: {}",
@@ -183,4 +198,48 @@ impl Renderer {
         };
         resolve_detail(im, region, p, s)
     }
+}
+
+#[cfg(not(windows))]
+fn cancellable_output(
+    command: &mut std::process::Command,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<std::process::Output> {
+    use std::{io::Read, process::Stdio, sync::atomic::Ordering, time::Duration};
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stdout = child.stdout.take().context("Missing PDF renderer stdout")?;
+    let mut stderr = child.stderr.take().context("Missing PDF renderer stderr")?;
+    std::thread::scope(|scope| {
+        let out = scope.spawn(move || {
+            let mut data = Vec::new();
+            stdout.read_to_end(&mut data).map(|_| data)
+        });
+        let err = scope.spawn(move || {
+            let mut data = Vec::new();
+            stderr.read_to_end(&mut data).map(|_| data)
+        });
+        let status = loop {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                anyhow::bail!("Preview superseded");
+            }
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            std::thread::sleep(Duration::from_millis(3));
+        };
+        Ok(std::process::Output {
+            status,
+            stdout: out
+                .join()
+                .map_err(|_| anyhow::anyhow!("Renderer reader stopped"))??,
+            stderr: err
+                .join()
+                .map_err(|_| anyhow::anyhow!("Renderer reader stopped"))??,
+        })
+    })
 }

@@ -1,5 +1,11 @@
-# Paperflow 0.13.0 — native Rust PDF, image and XML workbench
+# Paperflow 0.14.0 — native Rust PDF, image and XML workbench
 An independent Windows PDF, image and XML utility written in Rust, with a graphical app and optional command-line program. It does not use PDFsam's code, copy its interface, or require Java.
+
+## What's new in 0.14.0 — faster progressive previews and sharper icons
+- The original comparison overview renders concurrently with actual compression, and original source pixels can be reused when changing compression settings if the source file is unchanged. The real temporary compressed file is still used, with actual measured size and savings. Both sides of PDF page navigation render concurrently; recently visited overview pairs are cached under a 48 MiB GPU budget.
+- Comparison starts with a modest 1200-pixel overview. PDF detail is rendered at physical display resolution in visible, center-prioritized tiles using the existing 3x supersampling; image details use cached full-resolution preview pixels (up to the existing 4096-edge / 12 MP limit). Only visible tiles are uploaded, under a 64 MiB detail texture budget. Zoom/pan uses the existing immediate GPU texture transforms.
+- Split and Rotate use two independent render workers with a latest-view queue, 45 ms settling instead of 140 ms, stable pixel-aligned tile coordinates, cached visible tiles and cancellation of obsolete render requests. The Windows renderer uses lossless BMP for opaque PDF tile transport when supported, falling back to PNG; native async rendering can be cancelled. Linux tests cancel the cropped renderer subprocess. Export quality and operations are unchanged.
+- The original vector monogram has a cleaner silhouette. The sidebar icon is antialiased at the actual DPI-scaled physical size instead of minifying an oversized texture; the main window uses a dedicated 64-pixel icon, and both Windows executables include the seven-resolution ICO (16–256 px). If Explorer displays an old cached icon after replacing an executable, extract the new version to a fresh folder.
 
 ## What's new in 0.13.0 — continuous curves, Inter and a new identity
 - Fields now have a single animated outer focus outline; native editing, selection, keyboard navigation and numeric input remain available.

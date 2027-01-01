@@ -1,8 +1,12 @@
 use anyhow::{ensure, Context, Result};
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
 use windows::{
     core::HSTRING,
     Data::Pdf::{PdfDocument, PdfPageRenderOptions},
+    Foundation::{AsyncStatus, IAsyncAction},
     Graphics::Imaging::{
         BitmapAlphaMode, BitmapDecoder, BitmapEncoder, BitmapPixelFormat, BitmapTransform,
         ColorManagementMode, ExifOrientationMode,
@@ -74,14 +78,26 @@ impl PdfRenderer {
         index: usize,
         region: crate::preview_pdf::Region,
     ) -> Result<image::RgbaImage> {
+        self.render_region_cancellable(index, region, &AtomicBool::new(false))
+    }
+    pub fn render_region_cancellable(
+        &self,
+        index: usize,
+        region: crate::preview_pdf::Region,
+        cancel: &AtomicBool,
+    ) -> Result<image::RgbaImage> {
         region.validate()?;
         let mut last = None;
-        // If a driver or unusually complex page rejects 3x sampling,
-        // retry at 2x then at the actual display resolution, not a blurry upscale.
+        // Preserve 3x sampling, with the existing driver fallback. The native
+        // PDF raster is opaque; uncompressed BMP avoids expensive PNG deflate
+        // and inflate without changing rendered detail. PNG is a codec fallback.
         for samples in (1..=crate::preview_pdf::DETAIL_SAMPLES).rev() {
-            match self.render_region_samples(index, region, samples) {
-                Ok(im) => return Ok(im),
-                Err(e) => last = Some(e),
+            for bmp in [true, false] {
+                ensure!(!cancel.load(Ordering::Relaxed), "Preview superseded");
+                match self.render_region_samples(index, region, samples, bmp, cancel) {
+                    Ok(im) => return Ok(im),
+                    Err(e) => last = Some(e),
+                }
             }
         }
         Err(last.context("No supported detail sampling mode")?)
@@ -91,6 +107,8 @@ impl PdfRenderer {
         index: usize,
         region: crate::preview_pdf::Region,
         samples: u32,
+        bmp: bool,
+        cancel: &AtomicBool,
     ) -> Result<image::RgbaImage> {
         use crate::preview_pdf::resolve_detail;
         let p = region.padded();
@@ -117,16 +135,36 @@ impl PdfRenderer {
         })?;
         opts.SetDestinationWidth(p.size[0] * samples)?;
         opts.SetDestinationHeight(p.size[1] * samples)?;
-        opts.SetBitmapEncoderId(BitmapEncoder::PngEncoderId()?)?;
+        opts.SetBitmapEncoderId(if bmp {
+            BitmapEncoder::BmpEncoderId()?
+        } else {
+            BitmapEncoder::PngEncoderId()?
+        })?;
         // Keep a white background and preserve the native renderer's antialiasing.
         let stream = InMemoryRandomAccessStream::new()?;
-        page.RenderWithOptionsToStreamAsync(&stream, &opts)?.get()?;
+        let operation = page.RenderWithOptionsToStreamAsync(&stream, &opts)?;
+        wait_render(&operation, cancel)?;
+        ensure!(!cancel.load(Ordering::Relaxed), "Preview superseded");
         stream.Seek(0)?;
         let decoder = BitmapDecoder::CreateAsync(&stream)?.get()?;
         let im = rgba(&decoder)?;
         page.Close()?;
+        ensure!(!cancel.load(Ordering::Relaxed), "Preview superseded");
         resolve_detail(im, region, p, samples)
     }
+}
+fn wait_render(op: &IAsyncAction, cancel: &AtomicBool) -> Result<()> {
+    while op.Status()? == AsyncStatus::Started {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = op.Cancel();
+            // Let the driver finish cancelling before reusing this renderer.
+            let _ = op.get();
+            anyhow::bail!("Preview superseded");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    }
+    op.get()?;
+    Ok(())
 }
 fn rgba(decoder: &BitmapDecoder) -> Result<image::RgbaImage> {
     let w = decoder.OrientedPixelWidth()?;

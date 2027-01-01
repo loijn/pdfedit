@@ -810,11 +810,11 @@ mod tests {
                         assert!(preview.right() < list.left());
                         let brand_texture = ctx
                             .data(|d| {
-                                d.get_temp::<egui::TextureHandle>(egui::Id::new(
+                                d.get_temp::<(u32, egui::TextureHandle)>(egui::Id::new(
                                     "paperflow-brand-texture",
                                 ))
                             })
-                            .map(|tex| tex.id());
+                            .map(|(_, tex)| tex.id());
                         let primitives = ctx.tessellate(out.shapes, out.pixels_per_point);
                         let mut page_mesh = 0;
                         for p in primitives {

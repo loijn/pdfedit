@@ -1,13 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 512 512">
   <defs>
     <linearGradient id="surface" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox">
-      <stop stop-color="#174b4a"/>
-      <stop offset="1" stop-color="#102b37"/>
+      <stop stop-color="#184b4c"/>
+      <stop offset="1" stop-color="#102c38"/>
     </linearGradient>
     <linearGradient id="ribbon" x1="0" y1="0" x2="1" y2="1">
-      <stop stop-color="#e2fff2"/>
-      <stop offset=".48" stop-color="#82eac9"/>
-      <stop offset="1" stop-color="#30bda7"/>
+      <stop stop-color="#e7fff6"/>
+      <stop offset=".48" stop-color="#93f2d4"/>
+      <stop offset="1" stop-color="#42cdb5"/>
     </linearGradient>
     <linearGradient id="fold" x1="0" y1="0" x2="1" y2="1">
       <stop stop-color="#42bda9"/>
@@ -16,11 +16,10 @@
   </defs>
   <!-- Continuous curvature tile. No OS-specific logo or stock icon. -->
   <path d="M169 17H343C411 17 445 18 470 42C494 67 495 101 495 169V343C495 411 494 445 470 470C445 494 411 495 343 495H169C101 495 67 494 42 470C18 445 17 411 17 343V169C17 101 18 67 42 42C67 18 101 17 169 17Z" fill="url(#surface)"/>
-  <path d="M169 26H343C407 26 440 27 463 49C485 72 486 105 486 169V343C486 407 485 440 463 463C440 485 407 486 343 486H169C105 486 72 485 49 463C27 440 26 407 26 343V169C26 105 27 72 49 49C72 27 105 26 169 26Z" fill="none" stroke="#9be6d3" stroke-opacity=".14" stroke-width="2"/>
   <!-- The lower flowing page: a folded ribbon passes under the main mark. -->
   <path d="M124 351C145 306 180 277 227 259L319 224C347 213 362 194 362 173C384 191 396 213 396 238C396 286 360 316 315 330L230 357C203 366 182 381 166 402C149 425 116 408 118 382C119 372 121 362 124 351Z" fill="url(#fold)"/>
   <!-- Paperflow monogram, built as one folded, flowing P with a cut-out. -->
-  <path fill="url(#ribbon)" fill-rule="evenodd" d="M118 178C118 132 152 98 201 98H274C349 98 392 139 392 198C392 252 353 283 299 300L231 321C196 332 169 349 150 374C135 394 109 382 113 357L129 264C134 234 134 200 118 178ZM198 161C185 161 175 170 175 184L175 233C175 245 185 251 197 247L277 222C305 214 323 204 323 185C323 170 307 161 283 161Z"/>
+  <path fill="url(#ribbon)" fill-rule="evenodd" d="M118 178C118 132 152 98 201 98H274C349 98 392 139 392 198C392 252 353 283 299 300L231 321C196 332 169 349 150 374C135 394 109 382 113 357L129 264C134 234 134 200 118 178ZM198 157C182 157 171 168 171 184L171 235C171 248 183 254 197 249L279 223C308 214 327 204 327 185C327 168 309 157 283 157Z"/>
   <!-- A diagonal fold glint reinforces depth without fine decoration. -->
-  <path d="M139 339C162 303 193 280 236 265L302 244C330 235 351 223 362 205C353 233 331 253 299 263L236 284C196 297 164 318 139 339Z" fill="#f1fff8" opacity=".42"/>
+  <path d="M139 339C162 303 193 280 236 265L302 244C330 235 351 223 362 205C353 233 331 253 299 263L236 284C196 297 164 318 139 339Z" fill="#f1fff8" opacity=".23"/>
 </svg>

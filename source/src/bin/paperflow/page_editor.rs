@@ -1,5 +1,7 @@
+use super::preview_tiles::{color_image, TilePool};
 use super::*;
 use paperflow::preview_pdf::Region;
+use std::sync::atomic::AtomicBool;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::mpsc::Sender,
@@ -9,8 +11,6 @@ enum Event {
     Count(usize),
     Image(usize, u32, image::RgbaImage),
     Failed(usize, u32, String),
-    Detail(DetailKey, image::RgbaImage),
-    DetailFailed(DetailKey, String),
     PreviewError(String),
     OpenError(String),
 }
@@ -39,10 +39,10 @@ const CACHE_BYTES: usize = 32 * 1024 * 1024;
 const DETAIL_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const TILE_EDGE: u32 = 512;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-struct DetailKey {
-    page: usize,
-    region: Region,
-    rotation: u8,
+pub(super) struct DetailKey {
+    pub(super) page: usize,
+    pub(super) region: Region,
+    pub(super) rotation: u8,
 }
 impl DetailKey {
     fn source_region(self) -> Region {
@@ -70,8 +70,16 @@ impl DetailKey {
             _ => self.region,
         }
     }
+    #[cfg(not(windows))]
     fn render(self, r: &paperflow::preview_pdf::Renderer) -> Result<image::RgbaImage> {
-        let im = r.render_region(self.page, self.source_region())?;
+        return self.render_cancellable(r, &AtomicBool::new(false));
+    }
+    fn render_cancellable(
+        self,
+        r: &paperflow::preview_pdf::Renderer,
+        cancel: &AtomicBool,
+    ) -> Result<image::RgbaImage> {
+        let im = r.render_region_cancellable(self.page, self.source_region(), cancel)?;
         Ok(match self.rotation % 4 {
             1 => image::imageops::rotate90(&im),
             2 => image::imageops::rotate180(&im),
@@ -113,10 +121,9 @@ impl ListOrder {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RenderRequest {
     Base(usize, u32),
-    Detail(DetailKey),
 }
 const SCROLL_GUTTER: f32 = 13.;
-const RENDER_SETTLE_SECONDS: f64 = 0.14;
+const RENDER_SETTLE_SECONDS: f64 = 0.045;
 const CACHE_LIMIT: usize = 5;
 const ROW_HEIGHT: f32 = 38.;
 const ROW_GAP: f32 = 6.;
@@ -194,6 +201,7 @@ pub(super) struct PageEditor {
     textures: HashMap<usize, egui::TextureHandle>,
     pending: Option<RenderRequest>,
     detail: HashMap<DetailKey, egui::TextureHandle>,
+    detail_pool: Option<TilePool<DetailKey, egui::ColorImage>>,
     detail_order: VecDeque<DetailKey>,
     detail_failed: HashSet<DetailKey>,
     detail_status: bool,
@@ -287,6 +295,15 @@ impl PageEditor {
         let (rq_tx, rq_rx) = mpsc::channel::<RenderRequest>();
         self.rx = Some(rx);
         self.requests = Some(rq_tx);
+        let detail_path = path.clone();
+        self.detail_pool = Some(TilePool::new(
+            2,
+            ctx,
+            move || paperflow::preview_pdf::Renderer::open(&detail_path),
+            |r, key: DetailKey, cancel| {
+                key.render_cancellable(r, cancel).map(|im| color_image(&im))
+            },
+        ));
         let ctx = ctx.clone();
         thread::spawn(move || {
             let send = |e| {
@@ -330,18 +347,6 @@ impl PageEditor {
                             }
                         }
                     }
-                    RenderRequest::Detail(key) => {
-                        if key.page >= n {
-                            continue;
-                        }
-                        match key.render(&renderer) {
-                            Ok(image) => Event::Detail(key, image),
-                            Err(e) => Event::DetailFailed(
-                                key,
-                                format!("Detail render unavailable: {e:#}"),
-                            ),
-                        }
-                    }
                 };
                 if !send(event) {
                     return;
@@ -350,6 +355,7 @@ impl PageEditor {
         });
     }
     pub fn poll(&mut self, ctx: &egui::Context) {
+        self.poll_details(ctx);
         let messages: Vec<_> = self
             .rx
             .as_ref()
@@ -373,23 +379,6 @@ impl PageEditor {
                     }
                     ctx.request_repaint();
                 }
-                Event::Detail(key, im) => {
-                    self.pending = None;
-                    self.cache_detail(ctx, key, im);
-                    ctx.request_repaint();
-                }
-                Event::DetailFailed(key, msg) => {
-                    self.pending = None;
-                    // Limit repeated work when a backend rejects a region.
-                    if self.detail_failed.len() >= 512 {
-                        self.detail_failed.clear();
-                    }
-                    self.detail_failed.insert(key);
-                    if key.page == self.selected {
-                        self.detail_warning = Some(msg);
-                    }
-                    ctx.request_repaint();
-                }
                 Event::Failed(i, target, msg) => {
                     self.pending = None;
                     self.failed.insert((i, target));
@@ -400,24 +389,49 @@ impl PageEditor {
                 Event::PreviewError(msg) => {
                     self.preview_error = Some(msg);
                     self.requests = None;
+                    self.detail_pool = None;
                     self.pending = None;
                 }
                 Event::OpenError(msg) => {
                     self.error = Some(msg);
                     self.loading = false;
                     self.requests = None;
+                    self.detail_pool = None;
                     self.pending = None;
                 }
             }
         }
     }
+    fn poll_details(&mut self, ctx: &egui::Context) {
+        let results = self
+            .detail_pool
+            .as_ref()
+            .map(|p| p.poll())
+            .unwrap_or_default();
+        if !results.is_empty() {
+            ctx.request_repaint();
+        }
+        for (key, result) in results {
+            match result {
+                Ok(im) => self.cache_detail_pixels(ctx, key, im),
+                Err(e) => {
+                    if self.detail_failed.len() >= 512 {
+                        self.detail_failed.clear();
+                    }
+                    self.detail_failed.insert(key);
+                    if key.page == self.selected {
+                        self.detail_warning = Some(format!("Detail render unavailable: {e:#}"));
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
     fn cache_detail(&mut self, ctx: &egui::Context, key: DetailKey, im: image::RgbaImage) {
-        let size = [im.width() as usize, im.height() as usize];
-        let tex = ctx.load_texture(
-            "pdf-detail",
-            egui::ColorImage::from_rgba_unmultiplied(size, im.as_raw()),
-            egui::TextureOptions::NEAREST,
-        );
+        self.cache_detail_pixels(ctx, key, color_image(&im));
+    }
+    fn cache_detail_pixels(&mut self, ctx: &egui::Context, key: DetailKey, im: egui::ColorImage) {
+        let tex = ctx.load_texture("pdf-detail", im, egui::TextureOptions::NEAREST);
         self.detail.insert(key, tex);
         self.touch_detail(key);
         while self
@@ -731,6 +745,9 @@ impl PageEditor {
         if i < self.count() && self.selected != i {
             self.selected = i;
             self.scroll_to_selected = scroll;
+            if let Some(pool) = &self.detail_pool {
+                pool.set(&[]);
+            }
             self.pan = Vec2::ZERO;
             self.scroll_grab = [None; 2];
             self.settle_until = 0.;
@@ -1221,7 +1238,7 @@ impl PageEditor {
         }
         let pan_hit = child.interact(layout.view, child.id().with("page-pan"), Sense::drag());
         if pan_hit.dragged() {
-            self.pan = layout.clamp_pan(self.pan - pan_hit.drag_delta());
+            self.pan = layout.clamp_pan(self.pan - child.input(|i| i.pointer.delta()));
             child.ctx().request_repaint();
         }
         if child.rect_contains_pointer(layout.view) {
@@ -1266,6 +1283,9 @@ impl PageEditor {
         }
         self.request(self.selected, target, settled);
         let Some(texture) = self.textures.get(&self.selected) else {
+            if let Some(pool) = &self.detail_pool {
+                pool.set(&[]);
+            }
             let text = if self.requests.is_none()
                 || self.failed.iter().any(|(i, _)| *i == self.selected) && self.pending.is_none()
             {
@@ -1300,6 +1320,7 @@ impl PageEditor {
             self.mock_regions = keys.clone();
         }
         self.detail_status = false;
+        let mut missing = Vec::new();
         for key in keys.iter().copied() {
             if let Some(tex) = self.detail.get(&key) {
                 let r = region_rect(paper, key.region, dpi);
@@ -1311,15 +1332,15 @@ impl PageEditor {
                 );
                 self.touch_detail(key);
             } else if !self.detail_failed.contains(&key) {
-                self.detail_status = self.requests.is_some();
-                if settled && self.pending.is_none() {
-                    if let Some(tx) = &self.requests {
-                        if tx.send(RenderRequest::Detail(key)).is_ok() {
-                            self.pending = Some(RenderRequest::Detail(key));
-                        }
-                    }
-                }
+                self.detail_status = self.detail_pool.is_some();
+                missing.push(key);
             }
+        }
+        if let Some(pool) = &self.detail_pool {
+            // While Ctrl-wheel is still moving, scale the existing preview
+            // immediately and cancel obsolete work. Once stable, render the
+            // center-first visible set concurrently instead of a frame per tile.
+            pool.set(if settled { &missing } else { &[] });
         }
     }
     pub fn show(&mut self, ui: &mut Ui, busy: bool, height: f32) {
@@ -1546,7 +1567,7 @@ fn resolution_is_close(current: u32, desired: u32) -> bool {
     current >= desired && current <= desired.saturating_add(64) || current.abs_diff(desired) <= 24
 }
 // Tile coordinates are integers in the snapped physical-pixel page grid.
-fn visible_regions(
+pub(super) fn visible_regions(
     paper: Rect,
     viewport: Rect,
     dpi: f32,
@@ -1602,15 +1623,21 @@ fn visible_regions(
     });
     keys
 }
-fn region_rect(paper: Rect, r: Region, dpi: f32) -> Rect {
+pub(super) fn region_rect(paper: Rect, r: Region, dpi: f32) -> Rect {
     Rect::from_min_size(
         paper.min + vec2(r.origin[0] as f32, r.origin[1] as f32) / dpi,
         vec2(r.size[0] as f32, r.size[1] as f32) / dpi,
     )
 }
-fn snap_to_pixels(rect: Rect, dpi: f32) -> Rect {
+pub(super) fn snap_to_pixels(rect: Rect, dpi: f32) -> Rect {
     let snap = |p: egui::Pos2| pos2((p.x * dpi).round() / dpi, (p.y * dpi).round() / dpi);
-    Rect::from_min_max(snap(rect.min), snap(rect.max))
+    Rect::from_min_size(
+        snap(rect.min),
+        vec2(
+            (rect.width() * dpi).round().max(1.) / dpi,
+            (rect.height() * dpi).round().max(1.) / dpi,
+        ),
+    )
 }
 fn paint_page(painter: &egui::Painter, paper: Rect, texture: &egui::TextureHandle, rotation: u8) {
     smooth_fill(
