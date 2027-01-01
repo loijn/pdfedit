@@ -116,6 +116,7 @@ fn screenshot(
     height: u32,
     menu: bool,
     focus: bool,
+    idle: bool,
 ) -> Result<()> {
     let ctx = egui::Context::default();
     style(&ctx);
@@ -177,7 +178,9 @@ fn screenshot(
         apply_textures(&mut textures, &delta);
     }
     let mut final_output = None;
-    for i in 0..if app.tool == Tool::CompressImages && !app.comparison.open {
+    for i in 0..if idle {
+        100
+    } else if app.tool == Tool::CompressImages && !app.comparison.open {
         80
     } else {
         24
@@ -219,7 +222,7 @@ fn screenshot(
 pub(super) fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     if args.len() < 2 {
-        println!("Linux build: render the Windows GUI layout with paperflow <preview.png> [empty|merge|split|xml|images|editor] [width] [height]");
+        println!("Linux build: render the Windows GUI layout with paper <preview.png> [empty|merge|split|xml|images|editor] [width] [height]");
         return Ok(());
     }
     let mut app = Paperflow::new();
@@ -409,6 +412,7 @@ pub(super) fn main() -> Result<()> {
         height,
         args.iter().any(|s| s == "--appearance"),
         args.iter().any(|s| s == "--focus-output"),
+        args.iter().any(|s| s == "--idle"),
     )
 }
 
@@ -450,6 +454,65 @@ mod tests {
             }],
             t + 0.016,
         );
+    }
+    fn click_control(app: &mut Paperflow, ctx: &egui::Context, key: impl std::hash::Hash, t: f64) {
+        let rect = ctx
+            .data(|d| d.get_temp::<Rect>(egui::Id::new(key)))
+            .expect("control rectangle");
+        click(app, ctx, rect.center(), t);
+    }
+    #[test]
+    fn appearance_hover_highlights_and_menu_animates_closed() {
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let mut app = Paperflow::new();
+        let id = egui::Id::new(appearance::MENU_ID);
+        let progress = || {
+            ctx.data(|d| d.get_temp::<f32>(id.with("animation")))
+                .unwrap()
+        };
+        frame(&mut app, &ctx, vec![], 0.);
+        let rect = ctx
+            .data(|d| d.get_temp::<Rect>(egui::Id::new("appearance-button")))
+            .unwrap();
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(rect.center())],
+            0.016,
+        );
+        assert_eq!(progress(), 0.);
+        for i in 0..12 {
+            frame(&mut app, &ctx, vec![], 0.025 + i as f64 * 0.016);
+        }
+        let highlight = || {
+            ctx.data(|d| d.get_temp::<f32>(id.with("highlight")))
+                .unwrap()
+        };
+        assert!(highlight() > 0.7);
+        assert!(!ctx.memory(|m| m.is_popup_open(id)));
+        // Pointer hover is visual only.
+        open_appearance(&mut app, &ctx, 0.25);
+        for i in 0..20 {
+            frame(&mut app, &ctx, vec![], 0.35 + i as f64 * 0.016);
+        }
+        assert!(progress() > 0.99);
+        click(&mut app, &ctx, rect.center(), 0.75);
+        assert!(!ctx.memory(|m| m.is_popup_open(id)));
+        assert!(progress() > 0.);
+        frame(&mut app, &ctx, vec![], 0.81);
+        assert!(progress() > 0. && progress() < 1.);
+        frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::PointerMoved(pos2(450., 100.))],
+            0.85,
+        );
+        for i in 0..30 {
+            frame(&mut app, &ctx, vec![], 0.86 + i as f64 * 0.016);
+        }
+        assert_eq!(progress(), 0.);
+        assert_eq!(highlight(), 0.);
     }
     fn appearance_click(app: &mut Paperflow, ctx: &egui::Context, key: &'static str, t: f64) {
         let rect = ctx
@@ -571,7 +634,7 @@ mod tests {
         frame(&mut app, &ctx, vec![], 0.);
         frame(&mut app, &ctx, vec![], 0.1);
         assert!(!app.strip_metadata);
-        click(&mut app, &ctx, pos2(1127., 138.), 0.2);
+        click_control(&mut app, &ctx, ("info-control", false), 0.2);
         assert!(ctx.memory(|m| m.any_popup_open()));
         click(&mut app, &ctx, pos2(350., 80.), 0.4);
         assert!(!ctx.memory(|m| m.any_popup_open()));
@@ -645,7 +708,7 @@ mod tests {
         assert_eq!(Tool::CompressImages.info().heading, "Compress images");
         app.select_tool(Tool::MergeXml);
         frame(&mut app, &ctx, vec![], 3.);
-        click(&mut app, &ctx, pos2(1127., 138.), 3.15);
+        click_control(&mut app, &ctx, ("info-control", false), 3.15);
         assert!(ctx.memory(|m| m.any_popup_open()));
     }
     #[test]
@@ -992,10 +1055,11 @@ mod tests {
         for i in 0..4 {
             frame(&mut app, &ctx, vec![], i as f64 * 0.016);
         }
-        click(&mut app, &ctx, pos2(713., 225.), 0.1);
+        click_control(&mut app, &ctx, ("queue-control", 0usize, 1i32), 0.1);
         assert_eq!(app.files[0].name(), "2.jpg");
         assert_eq!(app.files.len(), 56);
-        click(&mut app, &ctx, pos2(742., 293.), 0.2);
+        frame(&mut app, &ctx, vec![], 0.15);
+        click_control(&mut app, &ctx, ("queue-control", 1usize, 0i32), 0.2);
         assert_eq!(app.files.len(), 55);
         // Output still uses the complete queue, not just the rendered rows.
         assert_eq!(app.job().unwrap().files.len(), 55);
@@ -1023,13 +1087,14 @@ mod tests {
         for i in 0..4 {
             frame(&mut app, &ctx, vec![], (i as f64) * 0.016);
         }
-        click(&mut app, &ctx, pos2(713., 225.), 0.1);
+        click_control(&mut app, &ctx, ("queue-control", 0usize, 1i32), 0.1);
         assert_eq!(
             app.files[0].name(),
             "second.pdf",
             "move-down button should reorder documents"
         );
-        click(&mut app, &ctx, pos2(742., 293.), 0.2);
+        frame(&mut app, &ctx, vec![], 0.15);
+        click_control(&mut app, &ctx, ("queue-control", 1usize, 0i32), 0.2);
         assert_eq!(app.files.len(), 2, "remove button should remove a document");
         click(&mut app, &ctx, pos2(96., 547.), 0.3);
         assert_eq!(

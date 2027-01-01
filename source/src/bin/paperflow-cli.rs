@@ -10,10 +10,10 @@ fn main() {
 fn real_main() -> Result<()> {
     let mut a = env::args_os().skip(1);
     let cmd = a.next().context(
-        "Usage: paperflow-cli <operation> <output> [options] <input files> …; run --help",
+        "Usage: paper-cli <operation> <output> [options] <input files> …; run --help",
     )?;
     if cmd == "--help" {
-        println!("paperflow-cli merge OUT [--toc] [--sort-natural] [--bookmarks] [--no-metadata] FILES…\nmerge-bookmarks OUT FILES…\nmerge-xml OUT [--sort-natural] [--no-filenames] FILES…\nimages-to-pdf OUT [--sort-natural] [--image-size] FILES…\ncompress-pdf FOLDER [--balanced|--maximum] [--strip-metadata] FILES…\ncompress-images FOLDER [--quality=10..95] [--strip-metadata] FILES…\nextract OUT PAGES FILE\nrotate OUT DEGREES PAGES FILE\nsplit-every FOLDER N FILE\nsplit-after FOLDER PAGES FILE\nsplit-bookmarks FOLDER LEVEL FILE\nsplit-size FOLDER BYTES FILE\nmix OUT FIRST_STEP SECOND_STEP REVERSE_SECOND FILE1 FILE2\nbackpages OUT REVERSE_BACK FRONT BACK\nPAGES: all, odd, even, 1,3-5,8-; REVERSE: true/false");
+        println!("paper-cli merge OUT [--toc] [--sort-natural] [--bookmarks] [--no-metadata] FILES…\nmerge-bookmarks OUT FILES…\nmerge-xml OUT [--sort-natural] [--no-filenames] FILES…\nimages-to-pdf OUT [--sort-natural] [--image-size] FILES…\ncompress-pdf FOLDER [--balanced|--maximum] [--strip-metadata] FILES…\ncompress-images FOLDER [--quality=10..95] [--strip-metadata] FILES…\nextract OUT PAGES FILE\nrotate OUT DEGREES PAGES FILE\nsplit-every FOLDER N FILE\nsplit-after FOLDER PAGES FILE\nsplit-bookmarks FOLDER LEVEL FILE\nsplit-size FOLDER BYTES FILE\nmix OUT FIRST_STEP SECOND_STEP REVERSE_SECOND FILE1 FILE2\nbackpages OUT REVERSE_BACK FRONT BACK\nPAGES: all, odd, even, 1,3-5,8-; REVERSE: true/false");
         return Ok(());
     }
     let output = PathBuf::from(a.next().context("Missing output path")?);

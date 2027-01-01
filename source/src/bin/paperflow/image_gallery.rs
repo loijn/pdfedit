@@ -132,12 +132,16 @@ impl Gallery {
         // The card is initially allocated with a short available height.
         // Reserve the full gallery viewport so single-image controls never
         // get hidden below an accidental inner scroll boundary.
-        ScrollArea::vertical()
-            .id_salt("compression-image-gallery")
-            .max_height(view_height)
-            .min_scrolled_height(view_height)
-            .auto_shrink([false, false])
-            .show_rows(ui, row_height, rows, |ui, range| {
+        paper_scroll_rows(
+            ui,
+            ScrollArea::vertical()
+                .id_salt("compression-image-gallery")
+                .max_height(view_height)
+                .min_scrolled_height(view_height)
+                .auto_shrink([false, false]),
+            row_height,
+            rows,
+            |ui, range| {
                 let spacing = 8.;
                 let w =
                     ((ui.available_width() - (cols - 1) as f32 * spacing) / cols as f32).max(100.);
@@ -283,7 +287,8 @@ impl Gallery {
                         }
                     });
                 }
-            });
+            },
+        );
         if self.pending.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(60));
         }

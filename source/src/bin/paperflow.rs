@@ -202,7 +202,7 @@ enum Tool {
 struct ToolInfo {
     name: &'static str,
     heading: &'static str,
-    description: &'static str,
+
     run: &'static str,
     first: &'static str,
     first_hint: &'static str,
@@ -220,7 +220,7 @@ impl Tool {
             Merge => ToolInfo {
                 name: tr("Merge PDFs"),
                 heading: tr("Merge PDFs"),
-                description: tr("Combine documents in the order you arrange them."),
+
                 run: tr("Merge PDFs"),
                 first: "",
                 first_hint: "",
@@ -234,7 +234,7 @@ impl Tool {
             MergeXml => ToolInfo {
                 name: tr("Merge XML"),
                 heading: tr("Merge XML files"),
-                description: tr("Combine complete XML documents into one valid XML file."),
+
                 run: tr("Merge XML"),
                 first: "",
                 first_hint: "",
@@ -248,7 +248,7 @@ impl Tool {
             ImagesPdf => ToolInfo {
                 name: tr("Images to PDF"),
                 heading: tr("Images to PDF"),
-                description: tr("Convert and combine images into a single PDF."),
+
                 run: tr("Convert to PDF"),
                 first: "",
                 first_hint: "",
@@ -262,7 +262,7 @@ impl Tool {
             CustomSplit => ToolInfo {
                 name: tr("Custom split"),
                 heading: tr("Custom split"),
-                description: tr("Preview every page, then choose which pages to keep or remove."),
+
                 run: tr("Save kept pages"),
                 first: "",
                 first_hint: "",
@@ -276,7 +276,7 @@ impl Tool {
             SplitEvery => ToolInfo {
                 name: tr("Every N pages"),
                 heading: tr("Split by page count"),
-                description: tr("Break one PDF into smaller, equal-sized groups."),
+
                 run: tr("Split PDF"),
                 first: tr("Pages per output"),
                 first_hint: tr("For example, 5 pages per file."),
@@ -290,7 +290,7 @@ impl Tool {
             SplitAfter => ToolInfo {
                 name: tr("After pages"),
                 heading: tr("Split after pages"),
-                description: tr("Start a new document after each specified page."),
+
                 run: tr("Split PDF"),
                 first: tr("Split after pages"),
                 first_hint: tr("For example, 2, 5, 10"),
@@ -304,7 +304,7 @@ impl Tool {
             SplitBookmarks => ToolInfo {
                 name: tr("By bookmarks"),
                 heading: tr("Split by bookmarks"),
-                description: tr("Create parts at a selected level of the PDF outline."),
+
                 run: tr("Split PDF"),
                 first: tr("Bookmark level"),
                 first_hint: tr("1 is the top level of the outline."),
@@ -318,7 +318,7 @@ impl Tool {
             SplitSize => ToolInfo {
                 name: tr("By file size"),
                 heading: tr("Split by file size"),
-                description: tr("Create parts based on the actual serialized PDF size."),
+
                 run: tr("Split PDF"),
                 first: tr("Maximum size (MiB)"),
                 first_hint: tr("An oversized single page is kept intact."),
@@ -332,7 +332,7 @@ impl Tool {
             CompressPdf => ToolInfo {
                 name: tr("Compress PDFs"),
                 heading: tr("Compress PDFs"),
-                description: tr("Reduce file size while retaining original pages and text."),
+
                 run: tr("Compress PDFs"),
                 first: "",
                 first_hint: "",
@@ -346,9 +346,7 @@ impl Tool {
             CompressImages => ToolInfo {
                 name: tr("Compress images"),
                 heading: tr("Compress images"),
-                description: tr(
-                    "Optimize image files in batches without changing their dimensions.",
-                ),
+
                 run: tr("Compress images"),
                 first: "",
                 first_hint: "",
@@ -362,7 +360,7 @@ impl Tool {
             Rotate => ToolInfo {
                 name: tr("Rotate pages"),
                 heading: tr("Rotate pages"),
-                description: tr("Change page orientation without re-rendering the PDF."),
+
                 run: tr("Rotate pages"),
                 first: tr("Page selection"),
                 first_hint: tr("All, odd, even, or page ranges."),
@@ -376,7 +374,7 @@ impl Tool {
             Mix => ToolInfo {
                 name: tr("Alternate mix"),
                 heading: tr("Alternate mix"),
-                description: tr("Interleave pages from two PDFs in repeating groups."),
+
                 run: tr("Mix PDFs"),
                 first: tr("Pages from first document"),
                 first_hint: tr("Number of pages per turn."),
@@ -390,7 +388,7 @@ impl Tool {
             BackPages => ToolInfo {
                 name: tr("Insert back pages"),
                 heading: tr("Insert back pages"),
-                description: tr("Interleave front and back scans of equal page counts."),
+
                 run: tr("Insert back pages"),
                 first: "",
                 first_hint: "",
@@ -579,6 +577,7 @@ fn apply_theme(ctx: &egui::Context, dark: bool) {
     s.visuals.menu_corner_radius = egui::CornerRadius::same(R_MENU as u8);
     s.visuals.window_stroke = Stroke::new(1_f32, border());
     s.spacing.menu_margin = Margin::same(12);
+    s.spacing.scroll = paper_scroll_style();
     s.drag_value_text_style = egui::TextStyle::Body;
     s.visuals.panel_fill = bg();
     s.visuals.window_fill = card_color();
@@ -648,6 +647,9 @@ fn tool_info_popup(ui: &mut Ui, tool: Tool) {
 }
 fn info_popup(ui: &mut Ui, tool: Tool, output: bool) {
     let (rect, r) = ui.allocate_exact_size(vec2(26., 26.), Sense::click());
+    #[cfg(test)]
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(egui::Id::new(("info-control", output)), rect));
     let id = ui.make_persistent_id(("tool-info-popup", tool.slot(), tool as u8, output));
     let is_open = ui.memory(|m| m.is_popup_open(id));
     let hover = motion(ui, &r, true);
@@ -799,6 +801,27 @@ fn animated_button(
     selected: bool,
 ) -> egui::Response {
     ui.add_enabled_ui(enabled, |ui| {
+        // Keep the actual Inter font size and provide room for the label.
+        // When a narrow layout limits the width, wrap rather than squeeze.
+        let (size, galley) = if text.is_empty() {
+            (size, None)
+        } else {
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            let natural = ui
+                .painter()
+                .layout_no_wrap(text.to_owned(), font.clone(), ink());
+            let w = size
+                .x
+                .max(natural.size().x + 22.)
+                .min(ui.available_width().max(size.x));
+            let g = if natural.size().x <= w - 16. {
+                natural
+            } else {
+                ui.painter()
+                    .layout(text.to_owned(), font, ink(), (w - 16.).max(12.))
+            };
+            (vec2(w, size.y.max(g.size().y + 10.)), Some(g))
+        };
         let (rect, r) = ui.allocate_exact_size(size, Sense::click());
         let enabled = r.enabled();
         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, text));
@@ -848,16 +871,7 @@ fn animated_button(
             border,
             StrokeKind::Inside,
         );
-        if !text.is_empty() {
-            let mut font = egui::TextStyle::Button.resolve(ui.style());
-            let extent = ui
-                .painter()
-                .layout_no_wrap(text.to_owned(), font.clone(), ink())
-                .size()
-                .x;
-            if extent > rect.width() - 12. {
-                font.size *= ((rect.width() - 12.) / extent).max(0.70);
-            }
+        if let Some(galley) = galley {
             let fg = if primary {
                 Color32::WHITE
             } else if enabled {
@@ -865,13 +879,13 @@ fn animated_button(
             } else {
                 muted()
             };
-            ui.painter().with_clip_rect(rect).text(
-                rect.center() + vec2(0., press * 0.8),
-                Align2::CENTER_CENTER,
-                text,
-                font,
-                fg,
-            );
+            ui.painter()
+                .with_clip_rect(rect.shrink(3.))
+                .galley_with_override_text_color(
+                    rect.center() - galley.size() * 0.5 + vec2(0., press * 0.8),
+                    galley,
+                    fg,
+                );
         }
         r
     })
@@ -894,22 +908,55 @@ fn animated_choice(ui: &mut Ui, selected: bool, text: &str) -> bool {
     animated_button(
         ui,
         text,
-        vec2(width.max(38.), ui.spacing().interact_size.y),
+        vec2(width.max(44.), ui.spacing().interact_size.y.max(32.)),
         true,
         false,
         selected,
     )
     .clicked()
 }
+fn option_group(ui: &mut Ui, labels: &[&str], selected: usize) -> Option<usize> {
+    let width = ui.available_width().max(1.);
+    let spacing = 7.;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let min_width = labels
+        .iter()
+        .map(|label| {
+            ui.painter()
+                .layout_no_wrap((*label).to_owned(), font.clone(), ink())
+                .size()
+                .x
+                + 26.
+        })
+        .fold(54f32, f32::max);
+    let equal =
+        (width - spacing * (labels.len().saturating_sub(1)) as f32) / labels.len().max(1) as f32;
+    let mut chosen = None;
+    let mut draw = |ui: &mut Ui, w: f32| {
+        for (index, label) in labels.iter().enumerate() {
+            if animated_button(ui, label, vec2(w, 36.), true, false, selected == index).clicked() {
+                chosen = Some(index);
+            }
+        }
+    };
+    if equal >= min_width {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = spacing;
+            draw(ui, equal);
+        });
+    } else {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = spacing;
+            draw(ui, width);
+        });
+    }
+    chosen
+}
 fn animated_check(ui: &mut Ui, value: &mut bool, text: &str) -> egui::Response {
     let height = ui.spacing().interact_size.y.max(23.);
     let font = egui::TextStyle::Body.resolve(ui.style());
     let max = (ui.available_width() - 27.).max(40.);
-    let galley = if vietnamese() {
-        ui.painter().layout(text.into(), font, ink(), max)
-    } else {
-        ui.painter().layout_no_wrap(text.into(), font, ink())
-    };
+    let galley = ui.painter().layout(text.into(), font, ink(), max);
     let height = height.max(galley.size().y + 4.);
     let (rect, mut r) = ui.allocate_exact_size(
         vec2((galley.size().x + 27.).min(ui.available_width()), height),
@@ -953,6 +1000,12 @@ fn animated_check(ui: &mut Ui, value: &mut bool, text: &str) -> egui::Response {
 }
 fn small_icon_button(ui: &mut Ui, direction: i32, enabled: bool, tooltip: &str) -> bool {
     let r = animated_button(ui, "", vec2(27., 28.), enabled, false, false).on_hover_text(tooltip);
+    #[cfg(test)]
+    ui.ctx().data_mut(|d| {
+        if let Some(index) = d.get_temp::<usize>(egui::Id::new("queue-row")) {
+            d.insert_temp(egui::Id::new(("queue-control", index, direction)), r.rect);
+        }
+    });
     let c = r.rect.center();
     let color = if enabled { ink() } else { disabled_ink() };
     let stroke = Stroke::new(1.5_f32, color);
@@ -1074,15 +1127,23 @@ fn glyph(p: &egui::Painter, c: egui::Pos2, t: Tool, color: Color32) {
             line(1., 5., 1., 1.);
         }
         Tool::Rotate => {
-            let pts = (0..=25)
+            // A classic clockwise arc and right-angle arrowhead, meeting at one
+            // exact point. Avoid tiny diagonal barbs at sidebar icon sizes.
+            let start = 0.48_f32;
+            let end = std::f32::consts::TAU - 0.66;
+            let points: Vec<_> = (0..=40)
                 .map(|i| {
-                    let a = 0.4 + (i as f32 / 25.0) * 5.1;
-                    c + vec2(a.cos() * 7.5, a.sin() * 7.5)
+                    let a = start + (end - start) * (i as f32 / 40.);
+                    c + vec2(a.cos(), a.sin()) * 6.9
                 })
                 .collect();
-            p.add(egui::Shape::line(pts, s));
-            line(4., -6., 8., -6.);
-            line(8., -6., 8., -2.);
+            let tip = *points.last().unwrap();
+            let stroke = Stroke::new(1.55_f32, color);
+            p.add(egui::Shape::line(points, stroke));
+            p.add(egui::Shape::line(
+                vec![tip + vec2(0., -4.3), tip, tip + vec2(-4.3, 0.)],
+                stroke,
+            ));
         }
         Tool::Mix => {
             line(-8., -6., -4., -6.);
@@ -1233,10 +1294,10 @@ impl Paperflow {
             } else {
                 let stem = f.path.file_stem().unwrap_or_default().to_string_lossy();
                 let ext = self.tool.extension();
-                let mut p = parent.join(format!("{stem}_paperflow.{ext}"));
+                let mut p = parent.join(format!("{stem}_paper.{ext}"));
                 let mut i = 2;
                 while p.exists() {
-                    p = parent.join(format!("{stem}_paperflow_{i}.{ext}"));
+                    p = parent.join(format!("{stem}_paper_{i}.{ext}"));
                     i += 1;
                 }
                 p
@@ -1676,7 +1737,7 @@ impl Paperflow {
                     let (r, _) = ui.allocate_exact_size(vec2(36., 36.), Sense::hover());
                     brand_icon(ui, r);
                     ui.label(
-                        RichText::new("Paperflow")
+                        RichText::new("Paper")
                             .size(23.0)
                             .strong()
                             .family(bold_family())
@@ -1818,7 +1879,7 @@ impl Paperflow {
     }
     fn queue_card(&mut self, ui: &mut Ui, width: f32, hover_drop: bool) {
         card().show(ui, |ui| {
-            ui.set_width(width - 36.0);
+            ui.set_width(width - 38.0);
             ui.set_min_height(292.0);
             ui.horizontal(|ui| {
                 heading(
@@ -1920,11 +1981,15 @@ impl Paperflow {
                         .gallery
                         .show(ui, &self.files, self.phase == Phase::Running);
                 } else {
-                    ScrollArea::vertical()
-                        .id_salt("file-queue")
-                        .max_height(196.0)
-                        .auto_shrink([false, false])
-                        .show_rows(ui, 59.0, self.files.len(), |ui, range| {
+                    paper_scroll_rows(
+                        ui,
+                        ScrollArea::vertical()
+                            .id_salt("file-queue")
+                            .max_height(196.0)
+                            .auto_shrink([false, false]),
+                        59.0,
+                        self.files.len(),
+                        |ui, range| {
                             for index in range {
                                 let f = &self.files[index];
                                 let row_color = if index % 2 == 0 {
@@ -1981,6 +2046,13 @@ impl Paperflow {
                                             ui.with_layout(
                                                 Layout::right_to_left(Align::Center),
                                                 |ui| {
+                                                    #[cfg(test)]
+                                                    ui.ctx().data_mut(|d| {
+                                                        d.insert_temp(
+                                                            egui::Id::new("queue-row"),
+                                                            index,
+                                                        )
+                                                    });
                                                     ui.spacing_mut().item_spacing.x = 3.0;
                                                     if small_icon_button(
                                                         ui,
@@ -2013,7 +2085,8 @@ impl Paperflow {
                                     });
                                 ui.add_space(3.0);
                             }
-                        });
+                        },
+                    );
                 }
                 if let Some((i, dir)) = command {
                     if dir == 0 {
@@ -2045,10 +2118,10 @@ impl Paperflow {
     fn settings_card(&mut self, ui: &mut Ui, width: f32) {
         let info = self.tool.info();
         card().show(ui,|ui|{
-            ui.set_width(width-36.0);ui.set_max_width(width-36.0);ui.set_min_height(292.0);
+            ui.set_width(width-38.0);ui.set_max_width(width-38.0);ui.set_min_height(292.0);
             if self.tool==Tool::Merge || self.tool.xml() || self.tool.images() || self.tool.compression() {
-                ui.spacing_mut().interact_size.y=24.0;
-                ui.spacing_mut().item_spacing.y=5.0;
+                ui.spacing_mut().interact_size.y=27.0;
+                ui.spacing_mut().item_spacing.y=7.0;
             }
             ui.horizontal(|ui|{
                 heading(ui,tr("Settings"));
@@ -2070,23 +2143,18 @@ impl Paperflow {
                 if self.tool.compression(){
                     ui.label(RichText::new(tr("Compression mode")).strong().family(bold_family()));
                     if self.tool==Tool::CompressPdf {
-                        let choices = |ui:&mut Ui| {
-                            for (i,label) in [(0,tr("Lossless")),(1,tr("Balanced")),(2,tr("Maximum"))] {
-                                if animated_choice(ui,self.pdf_compression==i,label){self.pdf_compression=i;}
-                            }
-                        };
-                        if vietnamese() && width<320. {ui.vertical(choices);}else{ui.horizontal_wrapped(choices);}
+                        if let Some(i) = option_group(ui, &[tr("Lossless"), tr("Balanced"), tr("Maximum")], self.pdf_compression as usize) {
+                            self.pdf_compression = i as _;
+                        }
                         match self.pdf_compression{
                             1=>compression_warning(ui,tr("Some image artifacts are possible."),false),
                             2=>compression_warning(ui,tr("High compression: visible artifacts and reduced scanned-text legibility are likely."),true),
                             _=>{}
                         }
                     }else{
-                        let choices=|ui:&mut Ui|{
-                            if animated_choice(ui,!self.compression_lossy,tr("Lossless")){self.compression_lossy=false;}
-                            if animated_choice(ui,self.compression_lossy,tr("Adjust quality")){self.compression_lossy=true;}
-                        };
-                        if vietnamese() && width<320. {ui.vertical(choices);}else{ui.horizontal_wrapped(choices);}
+                        if let Some(i) = option_group(ui, &[tr("Lossless"), tr("Adjust quality")], usize::from(self.compression_lossy)) {
+                            self.compression_lossy = i == 1;
+                        }
                         if self.compression_lossy {
                             ui.add_space(5.);
                             let quality=|ui:&mut Ui|{
@@ -2112,10 +2180,11 @@ impl Paperflow {
                     }
                 }else if self.tool.images(){
                     ui.label(RichText::new(tr("Page size")).strong().family(bold_family()));
-                    ui.horizontal_wrapped(|ui|{
-                        if animated_choice(ui,self.image_size==paperflow::images::PageSize::A4,"A4"){self.image_size=paperflow::images::PageSize::A4;}
-                        if animated_choice(ui,self.image_size==paperflow::images::PageSize::Image,tr("Image size")){self.image_size=paperflow::images::PageSize::Image;}
-                    });
+                    if let Some(i) = option_group(ui, &["A4", tr("Image size")],
+                        usize::from(self.image_size==paperflow::images::PageSize::Image)) {
+                        self.image_size = if i == 0 { paperflow::images::PageSize::A4 } else { paperflow::images::PageSize::Image };
+                    }
+                    ui.add_space(3.);
                     if animated_check(ui,&mut self.image_auto_sort,tr("Sort filenames naturally")).changed() && self.image_auto_sort {self.sort_files();}
                 } else if self.tool.xml(){
                     animated_check(ui,&mut self.xml_filenames,tr("Include source filenames"));
@@ -2136,8 +2205,9 @@ impl Paperflow {
         });
     }
     fn output_card(&mut self, ui: &mut Ui) {
+        let inner_width = (ui.available_width() - 38.).max(1.);
         card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            ui.set_width(inner_width);
             ui.horizontal(|ui| {
                 heading(ui, tr("Output"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2180,8 +2250,9 @@ impl Paperflow {
         });
     }
     fn activity(&mut self, ui: &mut Ui) {
+        let inner_width = (ui.available_width() - 38.).max(1.);
         card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
+            ui.set_width(inner_width);
             ui.horizontal(|ui| {
                 heading(ui, tr("Activity"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2223,11 +2294,13 @@ impl Paperflow {
                     if self.logs.is_empty() {
                         caption(ui, tr("Processing messages and results will appear here."));
                     } else {
-                        ScrollArea::vertical()
-                            .id_salt("activity-scroll")
-                            .max_height(128.)
-                            .stick_to_bottom(true)
-                            .show(ui, |ui| {
+                        paper_scroll(
+                            ui,
+                            ScrollArea::vertical()
+                                .id_salt("activity-scroll")
+                                .max_height(128.)
+                                .stick_to_bottom(true),
+                            |ui| {
                                 for line in &self.logs {
                                     let color = if line.starts_with("Error:") {
                                         danger()
@@ -2244,7 +2317,8 @@ impl Paperflow {
                                             .size(12.5),
                                     );
                                 }
-                            });
+                            },
+                        );
                         if !self.last_files.is_empty() {
                             ui.add_space(4.0);
                             caption(
@@ -2301,8 +2375,6 @@ impl Paperflow {
                 muted(),
                 14.,
             );
-        } else {
-            caption(ui, tr("Choose or drag a PDF into the window."));
         }
         self.editor
             .sync(self.files.first().map(|f| f.path.as_path()), ctx);
@@ -2471,10 +2543,12 @@ impl Paperflow {
                     self.editor_workspace(ui, ctx);
                     return;
                 }
-                ScrollArea::vertical()
-                    .id_salt("workspace-scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                paper_scroll(
+                    ui,
+                    ScrollArea::vertical()
+                        .id_salt("workspace-scroll")
+                        .auto_shrink([false, false]),
+                    |ui| {
                         let i = self.tool.info();
                         ui.label(
                             RichText::new(i.heading)
@@ -2483,12 +2557,11 @@ impl Paperflow {
                                 .size(31.0)
                                 .color(ink()),
                         );
-                        ui.label(RichText::new(i.description).size(15.).color(muted()));
-                        ui.add_space(15.);
+                        ui.add_space(9.);
                         let w = ui.available_width();
-                        if w >= 640.0 {
-                            let left = (w * 0.60 - 6.).max(350.);
-                            let right = w - left - 12.;
+                        if w >= 760.0 {
+                            let right = (w * 0.40 - 6.).max(if vietnamese() { 360. } else { 330. });
+                            let left = w - right - 12.;
                             ui.horizontal_top(|ui| {
                                 ui.spacing_mut().item_spacing.x = 12.0;
                                 ui.allocate_ui_with_layout(
@@ -2512,7 +2585,8 @@ impl Paperflow {
                         ui.add_space(10.);
                         self.activity(ui);
                         ui.add_space(6.);
-                    });
+                    },
+                );
             });
         if self.tool.compression() {
             self.comparison.show(
@@ -2550,7 +2624,14 @@ fn app_icon() -> egui::IconData {
 
 #[cfg(windows)]
 fn theme_path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Paperflow").join("theme.txt"))
+    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Paper").join("theme.txt"))
+}
+#[cfg(windows)]
+fn read_preference(name: &str) -> Option<String> {
+    let root = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    std::fs::read_to_string(root.join("Paper").join(name))
+        .or_else(|_| std::fs::read_to_string(root.join("Paperflow").join(name)))
+        .ok()
 }
 #[cfg(windows)]
 fn save_theme(dark: bool) {
@@ -2581,6 +2662,18 @@ fn save_accent(value: Accent) {
 }
 #[cfg(windows)]
 fn main() {
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SetCurrentProcessExplicitAppUserModelID(id: *const u16) -> i32;
+    }
+    let id: Vec<u16> = "Paper.DocumentWorkbench"
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    // A distinct shell identity prevents old Paperflow shortcut icon grouping.
+    unsafe {
+        SetCurrentProcessExplicitAppUserModelID(id.as_ptr());
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1180., 790.])
@@ -2591,21 +2684,14 @@ fn main() {
         ..Default::default()
     };
     let result = eframe::run_native(
-        "Paperflow",
+        "Paper",
         options,
         Box::new(|cc| {
             style(&cc.egui_ctx);
             let mut app = Paperflow::new();
-            app.dark = theme_path()
-                .and_then(|p| std::fs::read_to_string(p).ok())
-                .is_some_and(|s| s.trim() == "dark");
-            app.vietnamese = theme_path()
-                .map(|p| p.with_file_name("language.txt"))
-                .and_then(|p| std::fs::read_to_string(p).ok())
-                .is_some_and(|s| s.trim() == "vi");
-            app.accent = theme_path()
-                .map(|p| p.with_file_name("accent.txt"))
-                .and_then(|p| std::fs::read_to_string(p).ok())
+            app.dark = read_preference("theme.txt").is_some_and(|s| s.trim() == "dark");
+            app.vietnamese = read_preference("language.txt").is_some_and(|s| s.trim() == "vi");
+            app.accent = read_preference("accent.txt")
                 .map(|s| Accent::parse(&s))
                 .unwrap_or_default();
             set_accent(app.accent);
@@ -2617,7 +2703,7 @@ fn main() {
     );
     if let Err(error) = result {
         rfd::MessageDialog::new()
-            .set_title("Paperflow could not start")
+            .set_title("Paper could not start")
             .set_description(format!(
                 "{error}\n\nThe interface requires a working Windows OpenGL graphics driver."
             ))

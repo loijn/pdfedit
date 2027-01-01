@@ -1,5 +1,15 @@
-# Paperflow 0.14.1 — native Rust PDF, image and XML workbench
+# Paper 0.16.0 — native Rust PDF, image and XML workbench
 An independent Windows PDF, image and XML utility written in Rust, with a graphical app and optional command-line program. It does not use PDFsam's code, copy its interface, or require Java.
+
+## What's new in 0.16.0
+- Connected clockwise rotation glyph, animated Appearance hover, and idle-fading scrollbars in reserved gutters.
+- Full-width, evenly spaced settings choices; longer labels wrap at their normal font size, including Vietnamese.
+- All-in-one per-user Windows setup, Start menu shortcut and standard Apps & features uninstall entry. The unsigned setup may still trigger Windows security warnings; no security setting is changed.
+
+## What's new in 0.15.0 — Paper
+- New app and executable names, with matching Windows icons, per-executable version information and a new Windows shell identity. Existing Paperflow appearance preferences are read as a fallback.
+- Scrollbars have a dedicated gutter and theme-aware colors; the rotation arrow is a single connected vector.
+- Appearance highlights only when open, and fades/slides out on closure. Operation titles no longer have generic subtitles.
 
 ## What's new in 0.14.1 — seamless comparison tiles and flat brand
 - Fixed bright lines between refined image comparison tiles at fractional zoom. Each tile is composited against the same white backdrop, includes a 2-pixel source bleed for seamless bilinear sampling, and shares exact boundary coordinates with neighbouring tiles. No per-tile white rectangle or outline is drawn. PDF tile boundaries also use shared endpoints. The existing parallel, progressive, cancellable renderer and bounded caches remain.
@@ -118,7 +128,7 @@ An independent Windows PDF, image and XML utility written in Rust, with a graphi
 
 ## Run on Windows 10/11 x64
 1. Extract the release ZIP normally.
-2. Open **paperflow.exe**.
+2. Open **paper.exe**.
 3. Select a PDF operation, Custom split, Images to PDF, Merge XML, or compression. Add matching files or drag them into the window, and verify the queue order.
 4. Select a new output PDF or XML, or an existing folder for splits or compression. Use an empty folder for split jobs.
 5. Click the operation button. Open output opens the destination folder; consult the activity log for details.
@@ -164,22 +174,22 @@ The Windows renderer and additional installed image codecs were cross-compiled, 
 
 ## Command line examples (PowerShell)
 ```
-.\paperflow-cli.exe --help
-.\paperflow-cli.exe images-to-pdf combined.pdf --sort-natural 10.jpg 1.png 2.bmp
-.\paperflow-cli.exe images-to-pdf native-size.pdf --image-size picture.png
-.\paperflow-cli.exe merge-xml combined.xml --sort-natural 10.xml 1.xml 2.xml
-.\paperflow-cli.exe merge-xml direct.xml --no-filenames 1.xml 2.xml
-.\paperflow-cli.exe merge result.pdf --toc --bookmarks --sort-natural 10.pdf 1.pdf 2.pdf
-.\paperflow-cli.exe merge result.pdf --no-metadata first.pdf second.pdf
-.\paperflow-cli.exe extract selected.pdf "1,3-5" input.pdf
-.\paperflow-cli.exe rotate turned.pdf 90 all input.pdf
-.\paperflow-cli.exe split-every C:\output 5 input.pdf
-.\paperflow-cli.exe compress-pdf C:\output input.pdf other.pdf
-.\paperflow-cli.exe compress-pdf C:\output --balanced input.pdf
-.\paperflow-cli.exe compress-pdf C:\output --maximum input.pdf
-.\paperflow-cli.exe compress-images C:\output --quality=70 photo.jpg picture.png
-.\paperflow-cli.exe compress-images C:\output --strip-metadata photo.jpg picture.png
-.\paperflow-cli.exe compress-pdf C:\output --balanced --strip-metadata input.pdf
+.\paper-cli.exe --help
+.\paper-cli.exe images-to-pdf combined.pdf --sort-natural 10.jpg 1.png 2.bmp
+.\paper-cli.exe images-to-pdf native-size.pdf --image-size picture.png
+.\paper-cli.exe merge-xml combined.xml --sort-natural 10.xml 1.xml 2.xml
+.\paper-cli.exe merge-xml direct.xml --no-filenames 1.xml 2.xml
+.\paper-cli.exe merge result.pdf --toc --bookmarks --sort-natural 10.pdf 1.pdf 2.pdf
+.\paper-cli.exe merge result.pdf --no-metadata first.pdf second.pdf
+.\paper-cli.exe extract selected.pdf "1,3-5" input.pdf
+.\paper-cli.exe rotate turned.pdf 90 all input.pdf
+.\paper-cli.exe split-every C:\output 5 input.pdf
+.\paper-cli.exe compress-pdf C:\output input.pdf other.pdf
+.\paper-cli.exe compress-pdf C:\output --balanced input.pdf
+.\paper-cli.exe compress-pdf C:\output --maximum input.pdf
+.\paper-cli.exe compress-images C:\output --quality=70 photo.jpg picture.png
+.\paper-cli.exe compress-images C:\output --strip-metadata photo.jpg picture.png
+.\paper-cli.exe compress-pdf C:\output --balanced --strip-metadata input.pdf
 ```
 
 ## Build from source
@@ -206,3 +216,9 @@ For GNU use a matching MinGW toolchain with windres on PATH (or set WINDRES to t
 - The tests are in tests/validate_outputs.py, tests/validate_v3.py, tests/validate_xml.py, tests/validate_images.py and tests/validate_fast_images.py. The fixture documents are synthetic, not your actual invoices. No direct timing comparison on your PC was available.
 
 The bundled DejaVu Sans font license is included with the source assets and third-party notices.
+
+### Windows setup
+
+Run the standalone `Paper_Setup_v0.16.0_Windows_x64.exe` to install Paper for the current Windows account. Setup installs both executables in `%LOCALAPPDATA%\Programs\Paper`, adds a Start menu shortcut, and registers an uninstaller in Windows Settings > Apps. The preferences folder (`%LOCALAPPDATA%\Paper`) is retained on uninstall. Setup does not need administrator access or network connectivity. It is **unsigned**: a new unsigned download can still trigger Microsoft Defender SmartScreen. No security policies or trusted certificates are added or changed.
+
+To rebuild the setup from source, compile Paper's Windows binaries first, then run `python installer/build_installer.py --release target/x86_64-pc-windows-gnu/release --output Paper_Setup.exe` with MinGW-w64 available. The setup embeds the app and command-line executables, documentation, notices and a native uninstaller.

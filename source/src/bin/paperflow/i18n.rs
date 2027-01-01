@@ -263,7 +263,7 @@ pub(super) fn tr(s: &str) -> &str {
         "Original" => "Bản gốc",
         "Compressed" => "Bản nén",
         "Same file size" => "Cùng dung lượng",
-        "Paperflow could not start" => "Không thể khởi động Paperflow",
+        "Paper could not start" => "Không thể khởi động Paper",
         "Processing engine stopped unexpectedly. Check the input files." => "Trình xử lý dừng bất ngờ. Kiểm tra tệp đầu vào.",
         "Choose a new output file." => "Chọn tệp đầu ra mới.",
         _ => s,

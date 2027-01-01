@@ -1,9 +1,18 @@
 [package]
 name = "paperflow"
-version = "0.14.1"
+version = "0.16.0"
+autobins = false
 edition = "2021"
 license = "MIT"
 description = "Native Rust PDF, image, and XML operations"
+
+[[bin]]
+name = "paper"
+path = "src/bin/paperflow.rs"
+
+[[bin]]
+name = "paper-cli"
+path = "src/bin/paperflow-cli.rs"
 
 [dependencies]
 anyhow = "1.0"

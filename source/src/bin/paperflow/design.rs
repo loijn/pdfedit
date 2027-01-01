@@ -340,6 +340,43 @@ pub(super) fn card_shell(radius: f32, margin: Margin) -> SmoothFrame {
         .corner_radius(radius)
         .inner_margin(margin)
 }
+// Natural, readable labels; exceptionally long filenames are elided instead
+// of shrinking the font or expanding a virtualized list row.
+fn one_line(
+    ui: &Ui,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, width.max(1.));
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    ui.painter().layout_job(job)
+}
+pub(super) fn menu_row(ui: &mut Ui, text: &str, selected: bool) -> egui::Response {
+    let width = ui.available_width().max(1.);
+    let response = animated_button(ui, "", vec2(width, 32.), true, false, selected);
+    let g = one_line(
+        ui,
+        text,
+        egui::TextStyle::Button.resolve(ui.style()),
+        ink(),
+        width - 22.,
+    );
+    ui.painter()
+        .with_clip_rect(response.rect.shrink(3.))
+        .galley(
+            pos2(
+                response.rect.left() + 11.,
+                response.rect.center().y - g.size().y / 2.,
+            ),
+            g,
+            ink(),
+        );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text));
+    response.on_hover_text(text)
+}
 pub(super) fn smooth_combo<R>(
     ui: &mut Ui,
     id: &str,
@@ -355,7 +392,8 @@ pub(super) fn smooth_combo<R>(
         .push_id(id, |ui| {
             animated_button(ui, "", vec2(width, h), true, false, open)
         })
-        .inner;
+        .inner
+        .on_hover_text(text);
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), text)
     });
@@ -365,24 +403,22 @@ pub(super) fn smooth_combo<R>(
         rect.min + vec2(6., 0.),
         rect.max - vec2(22., 0.),
     ));
-    let mut font = FontId::proportional(13.);
-    let w = painter
-        .layout_no_wrap(text.to_owned(), font.clone(), ink())
-        .size()
-        .x;
-    if w > rect.width() - 30. {
-        font.size *= ((rect.width() - 30.) / w).clamp(0.72, 1.);
-    }
-    painter.text(
-        rect.left_center() + vec2(9., 0.),
-        Align2::LEFT_CENTER,
+    let color = if response.enabled() {
+        ink()
+    } else {
+        disabled_ink()
+    };
+    let g = one_line(
+        ui,
         text,
-        font,
-        if response.enabled() {
-            ink()
-        } else {
-            disabled_ink()
-        },
+        FontId::proportional(13.),
+        color,
+        rect.width() - 32.,
+    );
+    painter.galley(
+        pos2(rect.left() + 9., rect.center().y - g.size().y / 2.),
+        g,
+        color,
     );
     let c = rect.right_center() - vec2(11., 0.);
     let y = 2. - 4. * a;
@@ -410,7 +446,9 @@ pub(super) fn smooth_combo<R>(
         side,
         egui::popup::PopupCloseBehavior::CloseOnClick,
         |ui| {
-            ui.set_min_width((width - 30.).max(95.));
+            let menu_width = (width - 30.).max(if id == "compare-file" { 170. } else { 160. });
+            ui.set_width(menu_width);
+            ui.set_max_width(menu_width);
             body(ui)
         },
     )
@@ -619,5 +657,254 @@ mod tests {
         }
         // The second derivative in the normal axis vanishes at each endpoint.
         assert!(corner(0.01).y < 0.00001 && 1. - corner(0.99).x < 0.00001);
+    }
+}
+
+// Solid, separately allocated gutters, rather than floating over document cards.
+pub(super) fn paper_scroll_style() -> egui::style::ScrollStyle {
+    let mut s = egui::style::ScrollStyle::solid();
+    s.bar_width = 7.;
+    s.bar_inner_margin = 8.;
+    s.bar_outer_margin = 2.;
+    s.handle_min_length = 20.;
+    s.foreground_color = true;
+    s
+}
+#[derive(Clone, Copy)]
+struct ScrollFade {
+    rect: Rect,
+    offset: f32,
+    until: f64,
+}
+const SCROLL_HOLD: f64 = 0.85;
+// The track and thumb remain in a dedicated gutter even when transparent.
+// Mouse/wheel movement, scrolling and hovering the gutter reveal the thumb.
+pub(super) fn scrollbar_visibility(
+    ui: &Ui,
+    id: egui::Id,
+    region: Rect,
+    gutter: Rect,
+    moving: bool,
+) -> f32 {
+    let (now, pointer, motion, wheel, down) = ui.input(|i| {
+        (
+            i.time,
+            i.pointer.hover_pos(),
+            i.pointer.delta(),
+            i.raw_scroll_delta,
+            i.pointer.primary_down(),
+        )
+    });
+    let hit = pointer.is_some_and(|p| gutter.contains(p));
+    let interacted = moving
+        || hit
+        || pointer.is_some_and(|p| {
+            region.contains(p) && (motion.length_sq() > 0.01 || wheel != Vec2::ZERO || down)
+        });
+    let until = ui.ctx().data_mut(|d| {
+        let key = id.with("scrollbar-expiry");
+        let mut expiry = d.get_temp::<f64>(key).unwrap_or(now + SCROLL_HOLD);
+        if interacted {
+            expiry = now + SCROLL_HOLD;
+        }
+        d.insert_temp(key, expiry);
+        expiry
+    });
+    if now < until {
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs_f64((until - now).max(0.001)));
+    }
+    let opacity = animated(
+        ui.ctx(),
+        id.with("scrollbar-opacity"),
+        hit || now < until,
+        0.24,
+    );
+    #[cfg(test)]
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(id.with("scrollbar-test-opacity"), opacity));
+    opacity
+}
+fn scroll_skin(ui: &mut Ui, id: egui::Id) {
+    let state = ui.ctx().data(|d| d.get_temp::<ScrollFade>(id));
+    let region = state
+        .map(|s| s.rect)
+        .unwrap_or(ui.available_rect_before_wrap());
+    let gutter = Rect::from_min_max(
+        pos2(region.right() - 17., region.top()),
+        region.right_bottom(),
+    );
+    let opacity = scrollbar_visibility(
+        ui,
+        id,
+        region,
+        gutter,
+        state.is_some_and(|s| ui.input(|i| i.time < s.until)),
+    );
+    ui.spacing_mut().scroll = paper_scroll_style();
+    let v = ui.visuals_mut();
+    v.extreme_bg_color = scroll_track().gamma_multiply(opacity * 0.65);
+    v.widgets.inactive.fg_stroke.color = scroll_thumb().gamma_multiply(opacity);
+    v.widgets.hovered.fg_stroke.color =
+        blend(scroll_thumb(), accent(), 0.5).gamma_multiply(opacity);
+    v.widgets.active.fg_stroke.color = accent().gamma_multiply(opacity);
+    v.clip_rect_margin = 0.;
+}
+fn remember_scroll<R>(ui: &Ui, id: egui::Id, out: &egui::scroll_area::ScrollAreaOutput<R>) {
+    let now = ui.input(|i| i.time);
+    let previous = ui.ctx().data(|d| d.get_temp::<ScrollFade>(id));
+    let offset = out.state.offset.y;
+    let moved = previous.is_some_and(|s| (s.offset - offset).abs() > 0.1);
+    let width = if out.content_size.y > out.inner_rect.height() {
+        17.
+    } else {
+        0.
+    };
+    let mut rect = out.inner_rect;
+    rect.max.x += width;
+    let until = if moved {
+        now + 0.05
+    } else {
+        previous.map(|s| s.until).unwrap_or(0.)
+    };
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(
+            id,
+            ScrollFade {
+                rect,
+                offset,
+                until,
+            },
+        )
+    });
+    if moved {
+        ui.ctx().request_repaint();
+    }
+}
+pub(super) fn paper_scroll<R>(
+    ui: &mut Ui,
+    area: ScrollArea,
+    body: impl FnOnce(&mut Ui) -> R,
+) -> egui::scroll_area::ScrollAreaOutput<R> {
+    let original = ui.style().clone();
+    let id = ui.next_auto_id().with("paper-scroll-fade");
+    scroll_skin(ui, id);
+    let out = area.show(ui, |content| {
+        let clip = content.clip_rect();
+        // Constrain the non-scrolling axis too; wide cards must not paint into the gutter.
+        let clip = clip.intersect(Rect::from_min_max(
+            pos2(content.max_rect().left(), clip.top()),
+            pos2(content.max_rect().right(), clip.bottom()),
+        ));
+        content.set_clip_rect(clip);
+        content.set_style(original.clone());
+        body(content)
+    });
+    ui.set_style(original);
+    remember_scroll(ui, id, &out);
+    out
+}
+pub(super) fn paper_scroll_rows<R>(
+    ui: &mut Ui,
+    area: ScrollArea,
+    height: f32,
+    count: usize,
+    body: impl FnOnce(&mut Ui, std::ops::Range<usize>) -> R,
+) -> egui::scroll_area::ScrollAreaOutput<R> {
+    let original = ui.style().clone();
+    let id = ui.next_auto_id().with("paper-scroll-fade");
+    scroll_skin(ui, id);
+    let out = area.show_rows(ui, height, count, |content, rows| {
+        let clip = content.clip_rect();
+        // Constrain the non-scrolling axis too; wide cards must not paint into the gutter.
+        let clip = clip.intersect(Rect::from_min_max(
+            pos2(content.max_rect().left(), clip.top()),
+            pos2(content.max_rect().right(), clip.bottom()),
+        ));
+        content.set_clip_rect(clip);
+        content.set_style(original.clone());
+        body(content, rows)
+    });
+    ui.set_style(original);
+    remember_scroll(ui, id, &out);
+    out
+}
+
+#[cfg(test)]
+mod layout_v16_tests {
+    use super::*;
+    #[test]
+    fn scrollbar_fades_then_reveals_without_changing_gutter() {
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let id = egui::Id::new("visibility-test");
+        let region = Rect::from_min_size(pos2(10., 10.), vec2(220., 180.));
+        let gutter = Rect::from_min_max(pos2(213., 10.), region.right_bottom());
+        let mut opacity = 0.;
+        let mut render = |time: f64, events: Vec<egui::Event>| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(400., 300.))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        opacity = scrollbar_visibility(ui, id, region, gutter, false);
+                        assert_eq!(paper_scroll_style().allocated_width(), 17.);
+                    });
+                },
+            );
+            opacity
+        };
+        assert!(render(0., vec![]) > 0.99);
+        let mut last = 1.;
+        for i in 1..100 {
+            last = render(i as f64 / 60., vec![]);
+        }
+        assert_eq!(last, 0.);
+        last = render(1.7, vec![egui::Event::PointerMoved(gutter.center())]);
+        for i in 1..24 {
+            last = render(1.7 + i as f64 / 60., vec![]);
+        }
+        assert!(last > 0.99);
+        render(2.2, vec![egui::Event::PointerMoved(pos2(300., 250.))]);
+        for i in 1..100 {
+            last = render(2.2 + i as f64 / 60., vec![]);
+        }
+        assert_eq!(last, 0.);
+    }
+    #[test]
+    fn settings_option_groups_use_equal_width_and_stack_if_necessary() {
+        for (w, stacked) in [(340., false), (175., true)] {
+            let ctx = egui::Context::default();
+            style(&ctx);
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(w + 30., 340.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.set_width(w);
+                        option_group(ui, &["A4", "Theo kích thước ảnh"], 0);
+                    });
+                },
+            );
+            let rect = |s: &str| {
+                ctx.data(|d| d.get_temp::<Rect>(egui::Id::new(("test-control", s))))
+                    .unwrap()
+            };
+            let a = rect("A4");
+            let b = rect("Theo kích thước ảnh");
+            assert!((a.width() - b.width()).abs() < 1.0);
+            assert!(a.height() >= 36. && b.height() >= 36.);
+            if stacked {
+                assert!(b.top() >= a.bottom());
+            } else {
+                assert!((a.top() - b.top()).abs() < 1.);
+            }
+        }
     }
 }

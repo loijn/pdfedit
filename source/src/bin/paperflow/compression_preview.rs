@@ -845,23 +845,19 @@ impl Comparison {
                                 label,
                                 (width - 250.).min(430.),
                                 |ui| {
-                                    ScrollArea::vertical().max_height(230.).show_rows(
+                                    paper_scroll_rows(
                                         ui,
-                                        30.,
+                                        ScrollArea::vertical().max_height(230.),
+                                        32.,
                                         files.len(),
                                         |ui, rows| {
                                             for i in rows {
                                                 let name = files[i].name();
-                                                if animated_button(
-                                                    ui,
-                                                    &name,
-                                                    vec2(ui.available_width(), 30.),
-                                                    true,
-                                                    false,
-                                                    i == self.selected,
-                                                )
-                                                .on_hover_text(files[i].path.display().to_string())
-                                                .clicked()
+                                                if menu_row(ui, &name, i == self.selected)
+                                                    .on_hover_text(
+                                                        files[i].path.display().to_string(),
+                                                    )
+                                                    .clicked()
                                                 {
                                                     self.selected = i;
                                                 }

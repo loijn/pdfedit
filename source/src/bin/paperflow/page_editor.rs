@@ -156,22 +156,6 @@ fn fixed_child(ui: &mut Ui, rect: Rect, id: &'static str) -> Ui {
     child.set_clip_rect(clip);
     child
 }
-fn contained_scroll_style(ui: &mut Ui) {
-    let mut scroll = egui::style::ScrollStyle::solid();
-    scroll.bar_width = 7.;
-    scroll.bar_inner_margin = 5.;
-    scroll.bar_outer_margin = 1.;
-    scroll.foreground_color = true;
-    ui.spacing_mut().scroll = scroll;
-    let visuals = ui.visuals_mut();
-    visuals.extreme_bg_color = scroll_track();
-    visuals.widgets.inactive.fg_stroke.color = scroll_thumb();
-    visuals.widgets.hovered.fg_stroke.color = accent();
-    visuals.widgets.active.fg_stroke.color = accent();
-    // egui's usual 3-point paint margin is useful for text, but unsafe in a
-    // PDF viewport: it lets a scrolled page paint outside the visible canvas.
-    ui.visuals_mut().clip_rect_margin = 0.;
-}
 fn preview_nav_button(ui: &mut Ui, next: bool, enabled: bool) -> bool {
     let response = animated_button(ui, "", vec2(32., 32.), enabled, false, false);
     let c = response.rect.center();
@@ -971,7 +955,7 @@ impl PageEditor {
             let label = self.list_order.label();
             smooth_combo(ui, "split-list-sort", label, width, |ui| {
                 for order in allowed {
-                    if animated_choice(ui, self.list_order == order, order.label()) {
+                    if menu_row(ui, order.label(), self.list_order == order).clicked() {
                         self.list_order = order;
                     }
                 }
@@ -993,7 +977,6 @@ impl PageEditor {
             self.list_bounds = Some(rect);
         }
         let mut list = fixed_child(ui, rect, "page-list-viewport");
-        contained_scroll_style(&mut list);
         list.spacing_mut().item_spacing.y = ROW_GAP;
         let mut scroll = ScrollArea::vertical()
             .id_salt(("page-selection-list", &self.path))
@@ -1013,7 +996,7 @@ impl PageEditor {
                 position as f32 * (ROW_HEIGHT + ROW_GAP) - (rect.height() - ROW_HEIGHT) / 2.;
             scroll = scroll.vertical_scroll_offset(offset.max(0.));
         }
-        scroll.show_rows(&mut list, ROW_HEIGHT, pages.len(), |ui, rows| {
+        paper_scroll_rows(&mut list, scroll, ROW_HEIGHT, pages.len(), |ui, rows| {
             for i in rows {
                 self.page_row(ui, pages[i], busy);
             }
@@ -1071,7 +1054,7 @@ impl PageEditor {
                         Zoom::Free(6.),
                         Zoom::Free(8.),
                     ] {
-                        if animated_choice(ui, self.zoom == z, &z.label()) {
+                        if menu_row(ui, &z.label(), self.zoom == z).clicked() {
                             self.zoom = z;
                         }
                     }
@@ -1260,6 +1243,7 @@ impl PageEditor {
                 self.pan[axis] = scroll_bar(
                     &mut child,
                     track,
+                    viewport,
                     axis,
                     self.pan[axis],
                     layout.view.size()[axis],
@@ -1518,6 +1502,7 @@ impl ViewLayout {
 fn scroll_bar(
     ui: &mut Ui,
     track: Rect,
+    viewport: Rect,
     axis: usize,
     mut offset: f32,
     visible: f32,
@@ -1553,13 +1538,25 @@ fn scroll_bar(
     let mut thumb = track;
     thumb.min[axis] = track.min[axis] + offset / max_offset.max(1.) * travel;
     thumb.max[axis] = thumb.min[axis] + thumb_len;
-    smooth_fill(ui.painter(), track, 4., scroll_track());
+    let fade = scrollbar_visibility(
+        ui,
+        response.id,
+        viewport,
+        track.expand(3.),
+        response.dragged() || response.is_pointer_button_down_on(),
+    );
+    smooth_fill(
+        ui.painter(),
+        track,
+        4.,
+        scroll_track().gamma_multiply(fade * 0.65),
+    );
     let hot = motion(ui, &response, true).max(press_motion(ui, &response, true));
     smooth_fill(
         ui.painter(),
         thumb,
         4.,
-        blend(scroll_thumb(), accent(), hot),
+        blend(scroll_thumb(), accent(), hot).gamma_multiply(fade),
     );
     offset
 }
