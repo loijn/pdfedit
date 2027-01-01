@@ -416,7 +416,7 @@ impl<'a> Assembler<'a> {
             dictionary! {"EmbeddedFiles"=>dictionary!{"Names"=>Object::Array(names)}},
         );
         catalog.set("AF", Object::Array(associated));
-        let mut info = dictionary! {"Producer"=>Object::string_literal("Paper 0.16.1"),"Title"=>Object::string_literal("Merged PDF")};
+        let mut info = dictionary! {"Producer"=>Object::string_literal("Paper 0.17.2"),"Title"=>Object::string_literal("Merged PDF")};
         for key in [b"Author".as_slice(), b"Subject", b"Keywords"] {
             let values = sources
                 .iter()

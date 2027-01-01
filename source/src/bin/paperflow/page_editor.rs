@@ -831,7 +831,7 @@ impl PageEditor {
             };
             smooth_rect(
                 &p,
-                square.shrink(press_motion(ui, &toggle, !busy) * 0.45),
+                square,
                 R_CHECK,
                 blend(card_color(), checkbox_fill, checked_anim),
                 Stroke::new(1.0_f32 + t * 0.5, blend(checkbox_border, accent(), t)),

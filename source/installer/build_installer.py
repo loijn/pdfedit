@@ -13,7 +13,7 @@ args = parser.parse_args()
 release = args.release.resolve()
 output = args.output.resolve()
 version = re.search(r'^version = "([^"]+)"', (root/'Cargo.toml').read_text(), re.M)[1]
-assert version == "0.16.1", "Update version fields in paper_setup.c and manifest before releasing."
+assert version == "0.17.2", "Update version fields in paper_setup.c and manifest before releasing."
 cc = os.environ.get("CC", "x86_64-w64-mingw32-gcc")
 windres = os.environ.get("WINDRES", "x86_64-w64-mingw32-windres")
 for name in ("paper.exe","paper-cli.exe"):
@@ -48,6 +48,7 @@ BEGIN
 END
 '''
     source += ''.join(f"{i} RCDATA {quoted(f)}\n" for i,f in payload)
+    source += ''.join(f"{i} RCDATA {quoted(root/'assets'/f)}\n" for i,f in [(201,'Inter-Regular.ttf'),(202,'Inter-Bold.ttf')])
     path.write_text(source)
 def compile_program(tmp, name, desc, payload, uninstaller=False):
     rc=tmp/(name+".rc"); obj=tmp/(name+".o"); exe=tmp/name
@@ -57,7 +58,7 @@ def compile_program(tmp, name, desc, payload, uninstaller=False):
              "-finput-charset=UTF-8","-fexec-charset=UTF-8","-D_WIN32_WINNT=0x0601"]
     if uninstaller:command.append("-DPAPER_UNINSTALL")
     command += [str(root/'installer/paper_setup.c'),str(obj),"-o",str(exe),
-                "-lole32","-luuid","-lshell32","-ladvapi32","-luser32"]
+                "-lole32","-luuid","-lshell32","-ladvapi32","-luser32","-lgdi32","-lcomctl32","-ldwmapi","-luxtheme","-lmsimg32"]
     subprocess.run(command,check=True,cwd=root)
     return exe
 with tempfile.TemporaryDirectory(prefix="paper-setup-") as path:

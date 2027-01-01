@@ -28,6 +28,8 @@ mod appearance;
 use appearance::{current_accent, set_accent, Accent};
 #[path = "paperflow/design.rs"]
 mod design;
+#[path = "paperflow/motion.rs"]
+mod ui_motion;
 use design::*;
 #[path = "paperflow/i18n.rs"]
 mod i18n;
@@ -39,8 +41,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-// A restrained, high-contrast document workspace. The application has its own
-// design and does not use the PDFsam interface or assets.
+// A restrained, high-contrast document workspace with an independent design.
 // Theme is scoped to the UI thread. PDF textures remain unmodified (white paper).
 thread_local! { static NIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 fn tone(light: Color32, dark: Color32) -> Color32 {
@@ -558,6 +559,25 @@ fn style(ctx: &egui::Context) {
     set_accent(Accent::default());
     apply_theme(ctx, false);
 }
+#[cfg(windows)]
+fn reduce_motion_enabled() -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SystemParametersInfoW(
+            action: u32,
+            param: u32,
+            value: *mut std::ffi::c_void,
+            flags: u32,
+        ) -> i32;
+    }
+    let mut enabled: i32 = 1;
+    let ok = unsafe { SystemParametersInfoW(0x1042, 0, (&mut enabled as *mut i32).cast(), 0) };
+    ok != 0 && enabled == 0
+}
+#[cfg(not(windows))]
+fn reduce_motion_enabled() -> bool {
+    false
+}
 fn apply_theme(ctx: &egui::Context, dark: bool) {
     set_night(dark);
     ctx.set_theme(if dark {
@@ -572,7 +592,7 @@ fn apply_theme(ctx: &egui::Context, dark: bool) {
         egui::Visuals::light()
     };
     s.visuals.override_text_color = Some(ink());
-    s.animation_time = 0.16;
+    s.animation_time = if reduce_motion_enabled() { 0. } else { 0.20 };
     s.visuals.window_corner_radius = egui::CornerRadius::same(R_CARD as u8);
     s.visuals.menu_corner_radius = egui::CornerRadius::same(R_MENU as u8);
     s.visuals.window_stroke = Stroke::new(1_f32, border());
@@ -659,9 +679,12 @@ fn info_popup(ui: &mut Ui, tool: Tool, output: bool) {
     let p = ui.painter();
     p.circle(
         c,
-        10. - press * 0.7,
-        blend(card_color(), accent_light(), hover.max(active)),
-        Stroke::new(1.2_f32, blend(border(), accent(), hover.max(active))),
+        10.,
+        blend(card_color(), accent_light(), hover.max(active).max(press)),
+        Stroke::new(
+            1.2_f32,
+            blend(border(), accent(), hover.max(active).max(press)),
+        ),
     );
     p.text(
         c,
@@ -781,7 +804,7 @@ fn motion(ui: &Ui, r: &egui::Response, enabled: bool) -> f32 {
         ui.ctx(),
         r.id.with("hover-motion"),
         enabled && (r.hovered() || r.has_focus()),
-        0.13,
+        0.17,
     )
 }
 fn press_motion(ui: &Ui, r: &egui::Response, enabled: bool) -> f32 {
@@ -789,7 +812,7 @@ fn press_motion(ui: &Ui, r: &egui::Response, enabled: bool) -> f32 {
         ui.ctx(),
         r.id.with("press-motion"),
         enabled && r.is_pointer_button_down_on(),
-        0.08,
+        0.12,
     )
 }
 fn animated_button(
@@ -862,7 +885,7 @@ fn animated_button(
                 blend(border(), accent(), hover.max(selected).max(press)),
             )
         };
-        let drawn = rect.shrink(press * 0.65);
+        let drawn = rect;
         smooth_rect(
             ui.painter(),
             drawn,
@@ -881,11 +904,7 @@ fn animated_button(
             };
             ui.painter()
                 .with_clip_rect(rect.shrink(3.))
-                .galley_with_override_text_color(
-                    rect.center() - galley.size() * 0.5 + vec2(0., press * 0.8),
-                    galley,
-                    fg,
-                );
+                .galley_with_override_text_color(rect.center() - galley.size() * 0.5, galley, fg);
         }
         r
     })
@@ -976,13 +995,17 @@ fn animated_check(ui: &mut Ui, value: &mut bool, text: &str) -> egui::Response {
     let press = press_motion(ui, &r, r.enabled());
     let a = animated(ui.ctx(), r.id.with("check-motion"), *value, 0.16);
     let c = rect.left_center() + vec2(9., 0.);
-    let square = Rect::from_center_size(c, vec2(16. - press, 16. - press));
+    let square = Rect::from_center_size(c, vec2(16., 16.));
     smooth_rect(
         ui.painter(),
         square,
         R_CHECK,
-        blend(card_color(), primary_fill(), a),
-        Stroke::new(1_f32, blend(border(), accent(), a.max(hover))),
+        blend(
+            blend(card_color(), primary_fill(), a),
+            accent_light(),
+            press * 0.12,
+        ),
+        Stroke::new(1_f32, blend(border(), accent(), a.max(hover).max(press))),
         StrokeKind::Inside,
     );
     if a > 0.01 {
@@ -1129,7 +1152,7 @@ fn glyph(p: &egui::Painter, c: egui::Pos2, t: Tool, color: Color32) {
         Tool::Rotate => {
             // At 16–18 px the two stroked arrowhead arms produced a visible
             // seam and an awkward extra corner. Use a mathematically circular
-            // arc terminating inside one symmetric filled, tangent arrowhead.
+            // arc terminating inside one symmetric filled arrowhead.
             let dpi = p.ctx().pixels_per_point();
             let center = pos2(
                 ((c.x - 0.65) * dpi).round() / dpi,
@@ -1147,10 +1170,13 @@ fn glyph(p: &egui::Painter, c: egui::Pos2, t: Tool, color: Color32) {
                 .collect();
             let first = points[0];
             let joint = *points.last().unwrap();
-            let tangent = vec2(-end.sin(), end.cos());
-            let normal = vec2(tangent.y, -tangent.x);
-            let tip = joint + tangent * 1.5;
-            let base = joint - tangent * 3.1;
+            // Tilt the arrowhead ten degrees in the opposite direction from the original tangent.
+            // The shared joint and circular arc remain fixed.
+            let head_angle = end - 10.0_f32.to_radians();
+            let direction = vec2(-head_angle.sin(), head_angle.cos());
+            let normal = vec2(direction.y, -direction.x);
+            let tip = joint + direction * 1.5;
+            let base = joint - direction * 3.1;
             p.add(egui::Shape::line(points, stroke));
             p.circle_filled(first, stroke.width * 0.5, color);
             p.add(egui::Shape::convex_polygon(
@@ -1709,7 +1735,7 @@ impl Paperflow {
         let color = blend(blend(nav_muted(), Color32::WHITE, hover), mint(), active);
         smooth_fill(
             ui.painter(),
-            r.shrink(press * 0.5),
+            r,
             R_CONTROL,
             blend(nav(), nav_active(), hover.max(active).max(press)),
         );
@@ -2539,11 +2565,15 @@ impl Paperflow {
             self.presented_tool = self.tool;
             self.tool_motion_started = now;
         }
-        let t = ((now - self.tool_motion_started) / 0.20).clamp(0., 1.) as f32;
+        let t = if ctx.style().animation_time <= 0. {
+            1.
+        } else {
+            ((now - self.tool_motion_started) / 0.235).clamp(0., 1.) as f32
+        };
         if t < 1. {
             ctx.request_repaint();
         }
-        let workspace_opacity = 0.80 + 0.20 * t * t * (3. - 2. * t);
+        let workspace_opacity = 0.87 + 0.13 * ui_motion::page_curve(t);
         self.footer(ctx);
         egui::CentralPanel::default()
             .frame(

@@ -209,11 +209,8 @@ impl SmoothFrame {
         egui::InnerResponse::new(inner, response)
     }
 }
-fn smoothstep(t: f32) -> f32 {
-    t * t * (3. - 2. * t)
-}
 pub(super) fn animated(ctx: &egui::Context, id: egui::Id, value: bool, seconds: f32) -> f32 {
-    ctx.animate_bool_with_time_and_easing(id, value, seconds, smoothstep)
+    ui_motion::boolean(ctx, id, value, seconds)
 }
 pub(super) fn bold_family() -> egui::FontFamily {
     egui::FontFamily::Name("Inter Bold".into())
@@ -501,7 +498,12 @@ pub(super) fn quality_slider(ui: &mut Ui, value: &mut u8) {
         );
         let filled = Rect::from_min_max(rail.min, pos2(center.x, rail.max.y));
         smooth_fill(ui.painter(), filled, 2.5, accent());
-        let radius = 8. + 1.8 * hover - 1.1 * press;
+        let radius = 8.;
+        ui.painter().circle_filled(
+            center,
+            11.,
+            accent().gamma_multiply(0.12 * hover + 0.08 * press),
+        );
         ui.painter().circle_filled(
             center + vec2(0., 1.5),
             radius + 0.5,
@@ -529,7 +531,7 @@ pub(super) fn brand_icon(ui: &Ui, rect: Rect) {
         .round()
         .clamp(16., 256.) as u32;
     let key = egui::Id::new("paperflow-brand-texture");
-    // The unboxed sidebar mark uses a flat mint alpha mask, averaged
+    // The unboxed sidebar mark uses a neutral alpha mask, averaged
     // directly down to the physical display size. No gradient, frame, or
     // Lanczos ringing around transparent edges.
     let tex = ui
@@ -554,10 +556,9 @@ pub(super) fn brand_icon(ui: &Ui, rect: Rect) {
                     .as_raw()
                     .iter()
                     .map(|&a| {
-                        // Glow composites in gamma space. Premultiply coverage
-                        // in that same space to avoid overshooting edge colours.
-                        let mix = |c: u32| ((c * a as u32 + 127) / 255) as u8;
-                        Color32::from_rgba_premultiplied(mix(119), mix(229), mix(200), a)
+                        // White premultiplied coverage; the mesh tint supplies
+                        // the current accent without rebuilding the texture.
+                        Color32::from_rgba_premultiplied(a, a, a, a)
                     })
                     .collect(),
             };
@@ -575,12 +576,50 @@ pub(super) fn brand_icon(ui: &Ui, rect: Rect) {
         tex.id(),
         draw,
         Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
-        Color32::WHITE,
+        mint(),
     );
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sidebar_brand_matches_all_accents_without_rebuilding_texture() {
+        let ctx = egui::Context::default();
+        let key = egui::Id::new("paperflow-brand-texture");
+        let mut first = None;
+        for chosen in Accent::ALL {
+            set_accent(chosen);
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(200., 120.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(36., 36.), Sense::hover());
+                        brand_icon(ui, r);
+                    });
+                },
+            );
+            let id = ctx
+                .data(|d| d.get_temp::<(u32, egui::TextureHandle)>(key))
+                .unwrap()
+                .1
+                .id();
+            assert_eq!(*first.get_or_insert(id), id);
+            let mut found = false;
+            for clip in ctx.tessellate(output.shapes, output.pixels_per_point) {
+                if let egui::epaint::Primitive::Mesh(mesh) = clip.primitive {
+                    if mesh.texture_id == id {
+                        assert!(mesh.vertices.iter().all(|v| v.color == mint()));
+                        found = true;
+                    }
+                }
+            }
+            assert!(found, "no brand mesh for {:?}", chosen);
+        }
+        set_accent(Accent::default());
+    }
     #[test]
     fn text_field_uses_one_outer_focus_shell_and_accepts_input() {
         let ctx = egui::Context::default();

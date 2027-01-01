@@ -11,13 +11,16 @@
 #include <shobjidl.h>
 #include <strsafe.h>
 #include <wchar.h>
+#include <commctrl.h>
+#include <dwmapi.h>
+#include <uxtheme.h>
 
 #define N 4096
-#define VERSION L"0.16.1"
+#define VERSION L"0.17.2"
 #define REGKEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Paper.DocumentWorkbench"
 #define MARKER "Paper.DocumentWorkbench.Installation.1\n"
 static const wchar_t *files[] = {L"paper.exe", L"paper-cli.exe", L"README.md", L"LICENSE", L"third-party-notices.zip", L".paper-owner"};
-static wchar_t local[N], programs[N], app[N], settings[N], shortcut[N], uninstall_exe[N], executable[N];
+static wchar_t local[N], programs[N], app[N], settings[N], shortcut[N], desktop_shortcut[N], uninstall_exe[N], executable[N];
 static int join(wchar_t *dest, const wchar_t *base, const wchar_t *leaf) {
     return SUCCEEDED(StringCchPrintfW(dest,N,L"%ls\\%ls",base,leaf));
 }
@@ -38,9 +41,20 @@ static int ensure_dir(const wchar_t *p) {
 }
 static int exists(const wchar_t *p) { return GetFileAttributesW(p)!=INVALID_FILE_ATTRIBUTES; }
 static void msg(const wchar_t *s, UINT flags) { MessageBoxW(NULL,s,L"Paper Setup",flags|MB_SETFOREGROUND); }
-static int error(const wchar_t *s) { msg(s,MB_OK|MB_ICONERROR); return 1; }
+/* Worker-to-UI messages carry only immutable string literals. */
+#define WM_SETUP_PROGRESS (WM_APP+11)
+#define WM_SETUP_DONE (WM_APP+12)
+static HWND wizard;
+static const wchar_t *failure_text = NULL;
+static const wchar_t *warning_text = NULL;
+static int want_desktop = 0;
+static void progress(int percent, const wchar_t *status) {
+    if (wizard) PostMessageW(wizard, WM_SETUP_PROGRESS, (WPARAM)percent, (LPARAM)status);
+}
+static int error(const wchar_t *s) { failure_text=s; return 1; }
 static int paths(void) {
-    wchar_t base[N], start[N];
+    wchar_t base[N], start[N], desktop[N];
+    if (known(&FOLDERID_Desktop,desktop)) join(desktop_shortcut,desktop,L"Paper.lnk");
     return known(&FOLDERID_LocalAppData,local) && known(&FOLDERID_Programs,start)
       && join(base,local,L"Programs") && join(programs,local,L"Programs")
       && join(app,base,L"Paper") && join(settings,local,L"Paper")
@@ -113,14 +127,15 @@ static int remove_files(const wchar_t *path) {
     if(ok) { RemoveDirectoryW(path); }
     return ok;
 }
-static int shell_link_matches(void) {
-    if(!exists(shortcut)) return 1;
+static int shell_link_matches(const wchar_t *path) {
+    if(!path[0]) return 0;
+    if(!exists(path)) return 1;
     IShellLinkW *link=NULL; IPersistFile *persist=NULL; wchar_t dest[N]; int ok=0;
     HRESULT hr=CoCreateInstance(&CLSID_ShellLink,NULL,CLSCTX_INPROC_SERVER,&IID_IShellLinkW,(void**)&link);
     if(SUCCEEDED(hr)){
         hr=IShellLinkW_QueryInterface(link,&IID_IPersistFile,(void**)&persist);
         if(SUCCEEDED(hr)){
-            hr=IPersistFile_Load(persist,shortcut,STGM_READ);
+            hr=IPersistFile_Load(persist,path,STGM_READ);
             if(SUCCEEDED(hr) && SUCCEEDED(IShellLinkW_GetPath(link,dest,N,NULL,SLGP_RAWPATH)))
                 ok=!lstrcmpiW(dest,executable);
             IPersistFile_Release(persist);
@@ -130,8 +145,8 @@ static int shell_link_matches(void) {
     return ok;
 }
 #ifndef PAPER_UNINSTALL
-static int make_shortcut(void) {
-    if(!shell_link_matches()) return 0;
+static int make_shortcut(const wchar_t *path) {
+    if(!shell_link_matches(path)) return 0;
     IShellLinkW *link=NULL; IPersistFile *persist=NULL; int ok=0;
     HRESULT hr=CoCreateInstance(&CLSID_ShellLink,NULL,CLSCTX_INPROC_SERVER,&IID_IShellLinkW,(void**)&link);
     if(SUCCEEDED(hr)){
@@ -140,7 +155,7 @@ static int make_shortcut(void) {
            SUCCEEDED(IShellLinkW_SetDescription(link,L"Paper — PDF, image and XML workbench")) &&
            SUCCEEDED(IShellLinkW_SetIconLocation(link,executable,0)) &&
            SUCCEEDED(IShellLinkW_QueryInterface(link,&IID_IPersistFile,(void**)&persist))){
-            ok=SUCCEEDED(IPersistFile_Save(persist,shortcut,TRUE));
+            ok=SUCCEEDED(IPersistFile_Save(persist,path,TRUE));
             IPersistFile_Release(persist);
         }
         IShellLinkW_Release(link);
@@ -165,14 +180,12 @@ static int register_uninstall(void) {
     return ok;
 }
 static int install(void) {
-    wchar_t prompt[N];
-    if(FAILED(StringCchPrintfW(prompt,N,L"Install Paper %ls for your Windows account?\n\nLocation:\n%ls\n\nPaper includes the graphical app, command-line client and a Start menu shortcut. No administrator access is needed.",VERSION,app))) return 1;
-    if(MessageBoxW(NULL,prompt,L"Paper Setup",MB_YESNO|MB_ICONQUESTION|MB_SETFOREGROUND)!=IDYES) return 0;
+    progress(5,L"Checking installation folders…");
     if(!ensure_dir(programs)||!ensure_dir(settings)) return error(L"Could not create the per-user installation directories.");
     int upgrading=exists(app);
     if(upgrading && (!owned(app)||!allowed_files(app))) return error(L"The destination already contains a different or modified folder. Move any personal files out of that folder before installing. Nothing was overwritten.");
     if(upgrading && !files_unlocked(app)) return error(L"Close Paper and its command-line client, then run Setup again.");
-    if(!upgrading && exists(uninstall_exe)) {
+    if(exists(uninstall_exe)) {
         // A retained uninstaller can exist following removal. Only replace the
         // exact installer-owned filename in the Paper preferences directory.
         DWORD attr=GetFileAttributesW(uninstall_exe);
@@ -184,9 +197,15 @@ static int install(void) {
     StringCchPrintfW(stub,N,L"%ls\\paper-uninstall-%lu.tmp",settings,GetCurrentProcessId());
     if(!CreateDirectoryW(stage,NULL)) return error(L"Could not create a temporary installation directory.");
     int ok=1;
-    for(int i=0;i<5 && ok;i++) ok=join(dest,stage,files[i]) && unpack(101+i,dest);
+    for(int i=0;i<5 && ok;i++) {
+        static const wchar_t *labels[]={L"Installing Paper…",L"Installing command-line tools…",L"Writing documentation…",L"Writing license…",L"Writing third-party notices…"};
+        progress(12+i*11,labels[i]);
+        ok=join(dest,stage,files[i]) && unpack(101+i,dest);
+    }
+    progress(69,L"Preparing the uninstaller…");
     ok=ok && join(dest,stage,files[5]) && write_bytes(dest,MARKER,sizeof(MARKER)-1) && unpack(106,stub);
     if(!ok){remove_files(stage);DeleteFileW(stub);return error(L"Could not extract the installation files. The previous installation was not changed.");}
+    progress(78,L"Finalizing application files…");
     if(upgrading && !MoveFileExW(app,backup,MOVEFILE_WRITE_THROUGH)){
         remove_files(stage);DeleteFileW(stub);return error(L"Could not replace the previous installation. Close Paper and try again.");
     }
@@ -198,35 +217,50 @@ static int install(void) {
         remove_files(app);if(upgrading)MoveFileExW(backup,app,MOVEFILE_WRITE_THROUGH);
         DeleteFileW(stub);return error(L"Could not install the uninstaller. The old folder was restored if possible.");
     }
-    if(upgrading) remove_files(backup);
+    if(upgrading && !remove_files(backup)) warning_text=L"Paper installed. An old backup folder could not be removed.";
+    progress(90,L"Registering Paper with Windows…");
     int registered=register_uninstall();
-    int linked=make_shortcut();
-    if(!registered || !linked) msg(L"Paper was installed, but Windows could not create the Start menu shortcut or Apps & features entry. Paper can still be opened from its installation folder.",MB_OK|MB_ICONWARNING);
-    if(MessageBoxW(NULL,L"Paper is installed.\n\nLaunch Paper now?",L"Paper Setup",MB_YESNO|MB_ICONINFORMATION|MB_SETFOREGROUND)==IDYES)
-        ShellExecuteW(NULL,L"open",executable,NULL,app,SW_SHOWNORMAL);
+    int linked=make_shortcut(shortcut);
+    int desktop_ok=1;
+    if (want_desktop) desktop_ok=make_shortcut(desktop_shortcut);
+    else if (desktop_shortcut[0] && exists(desktop_shortcut) && shell_link_matches(desktop_shortcut))
+        desktop_ok=DeleteFileW(desktop_shortcut);
+    if(!registered || !linked || !desktop_ok)
+        warning_text=L"Paper installed, but one or more Windows shortcuts or the Installed apps entry could not be created. You can still open Paper from its installation folder.";
+    progress(100,L"Installation complete");
     return 0;
 }
 #else
 static int uninstall(void) {
     if(!owned(app)) return error(L"No installer-owned Paper installation was found. No files were removed.");
-    if(MessageBoxW(NULL,L"Uninstall Paper?\n\nYour documents and appearance preferences will be kept.",L"Uninstall Paper",MB_YESNO|MB_ICONQUESTION|MB_SETFOREGROUND)!=IDYES) return 0;
+    progress(12,L"Checking installation…");
     if(!files_unlocked(app)) return error(L"Close Paper and its command-line client before uninstalling.");
+    progress(40,L"Removing application files…");
     if(!remove_files(app)) return error(L"Some installation files could not be removed. Close Paper and run the uninstaller again.");
-    if(shell_link_matches()) DeleteFileW(shortcut);
-    RegDeleteTreeW(HKEY_CURRENT_USER,REGKEY);
-    msg(L"Paper has been removed. Your documents and appearance preferences were kept.",MB_OK|MB_ICONINFORMATION);
+    progress(82,L"Removing Windows shortcuts…");
+    if(shell_link_matches(shortcut)) DeleteFileW(shortcut);
+    if(desktop_shortcut[0] && shell_link_matches(desktop_shortcut)) DeleteFileW(desktop_shortcut);
+    if(RegDeleteTreeW(HKEY_CURRENT_USER,REGKEY)!=ERROR_SUCCESS)
+        warning_text=L"Paper was removed, but Windows could not remove its Installed apps entry.";
+    progress(100,L"Removal complete");
     return 0;
 }
 #endif
+#include "setup_ui.h"
+
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR args,int show){
-    (void)instance;(void)previous;(void)args;(void)show;
+    (void)previous;(void)args;(void)show;
     HRESULT com=CoInitializeEx(NULL,COINIT_APARTMENTTHREADED);
-    if(!paths()){if(SUCCEEDED(com))CoUninitialize();return error(L"Windows could not locate the current user's folders.");}
-#ifdef PAPER_UNINSTALL
-    int result=uninstall();
-#else
-    int result=install();
-#endif
+    if(!paths()){if(SUCCEEDED(com))CoUninitialize();msg(L"Windows could not locate the current user's folders.",MB_OK|MB_ICONERROR);return 1;}
+    HANDLE lock=CreateMutexW(NULL,TRUE,L"Local\\Paper.DocumentWorkbench.Setup");
+    if(!lock || GetLastError()==ERROR_ALREADY_EXISTS){
+        if(lock)CloseHandle(lock);
+        msg(L"Paper Setup or removal is already running.",MB_OK|MB_ICONINFORMATION);
+        if(SUCCEEDED(com))CoUninitialize();
+        return 1;
+    }
+    int result=run_wizard(instance);
+    ReleaseMutex(lock);CloseHandle(lock);
     if(SUCCEEDED(com))CoUninitialize();
     return result;
 }

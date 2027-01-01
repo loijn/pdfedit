@@ -118,12 +118,7 @@ pub(super) fn menu(app: &mut Paperflow, ui: &mut Ui) {
     let active = animated(&ctx, response.id.with("appearance-active"), open, 0.18);
     let highlight = active.max(hover * 0.85).max(press);
     let p = ui.painter();
-    smooth_fill(
-        p,
-        r.shrink(press * 0.5),
-        R_CONTROL,
-        blend(nav(), nav_active(), highlight),
-    );
+    smooth_fill(p, r, R_CONTROL, blend(nav(), nav_active(), highlight));
     let c = r.left_center() + vec2(15., 0.);
     let glyph_color = blend(nav_muted(), mint(), highlight);
     let stroke = Stroke::new(1.4_f32, glyph_color);
@@ -250,12 +245,12 @@ pub(super) fn menu(app: &mut Paperflow, ui: &mut Ui) {
                                     let p = ui.painter();
                                     smooth_rect(
                                         p,
-                                        rect.shrink(press * 0.5),
+                                        rect,
                                         R_TILE,
                                         blend(
                                             card_color(),
                                             accent_light(),
-                                            hover.max(active) * 0.8,
+                                            hover.max(active).max(press) * 0.8,
                                         ),
                                         Stroke::new(
                                             1. + active,
@@ -264,7 +259,7 @@ pub(super) fn menu(app: &mut Paperflow, ui: &mut Ui) {
                                         StrokeKind::Inside,
                                     );
                                     let center = rect.center_top() + vec2(0., 16.);
-                                    p.circle_filled(center, 9. + hover * 1.2 - press * 0.7, color);
+                                    p.circle_filled(center, 9., blend(color, ink(), press * 0.1));
                                     if active > 0.01 {
                                         let stroke = Stroke::new(
                                             1.6_f32,

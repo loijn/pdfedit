@@ -57,7 +57,7 @@ assert signatures(out)==[x for pair in zip(sa,sb[::-1]) for x in pair]
 previous=out.read_bytes()
 p=subprocess.run([str(cli),"backpages",str(out),"false",str(a),str(b)],capture_output=True)
 assert p.returncode!=0 and out.read_bytes()==previous
-# Representative performance workload uses vector pages (not a measured PDFsam comparison).
+# Representative performance workload uses synthetic vector pages.
 p1=fixture("large-a.pdf",250);p2=fixture("large-b.pdf",250)
 out=root/"large-merge.pdf";run("merge",out,p1,p2)
 assert len(PdfReader(out).pages)==500
