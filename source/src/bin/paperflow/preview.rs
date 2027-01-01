@@ -167,7 +167,11 @@ fn screenshot(path: &Path, mut app: Paperflow, width: u32, height: u32) -> Resul
         apply_textures(&mut textures, &delta);
     }
     let mut final_output = None;
-    for i in 0..24 {
+    for i in 0..if app.tool == Tool::CompressImages && !app.comparison.open {
+        80
+    } else {
+        24
+    } {
         let raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 pos2(0., 0.),
@@ -180,6 +184,9 @@ fn screenshot(path: &Path, mut app: Paperflow, width: u32, height: u32) -> Resul
         let output = ctx.run(raw, |c| app.render(c));
         apply_textures(&mut textures, &output.textures_delta);
         final_output = Some(output);
+        if app.tool == Tool::CompressImages && app.gallery.working() {
+            std::thread::sleep(Duration::from_millis(65));
+        }
     }
     let output = final_output.unwrap();
     let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
@@ -197,6 +204,7 @@ pub(super) fn main() -> Result<()> {
     }
     let mut app = Paperflow::new();
     app.dark = args.iter().any(|s| s == "--dark");
+    app.vietnamese = args.iter().any(|s| s == "--vi");
     let mode = args.get(2).map(String::as_str).unwrap_or("merge");
     if matches!(
         mode,
@@ -233,9 +241,14 @@ pub(super) fn main() -> Result<()> {
             | "compress-high"
             | "compare-pdf"
             | "compare-image"
+            | "gallery"
     ) {
         app.select_tool(
-            if mode == "compress-images" || mode == "compress-high" || mode == "compare-image" {
+            if mode == "compress-images"
+                || mode == "compress-high"
+                || mode == "compare-image"
+                || mode == "gallery"
+            {
                 Tool::CompressImages
             } else {
                 Tool::CompressPdf
@@ -263,6 +276,16 @@ pub(super) fn main() -> Result<()> {
             app.compression_quality = 30;
         }
         app.strip_metadata = true;
+        if mode == "gallery" {
+            app.files.clear();
+            let paths = args
+                .iter()
+                .skip(5)
+                .filter(|p| !p.starts_with("--"))
+                .map(PathBuf::from)
+                .collect::<Vec<_>>();
+            app.add_paths(paths);
+        }
         if mode.starts_with("compare-") {
             let path = PathBuf::from(args.get(5).context("Comparison requires source path")?);
             app.files = vec![FileEntry {
@@ -431,6 +454,46 @@ mod tests {
         assert!(app.comparison.test_has_pair());
         app.comparison.close();
         assert!(!app.comparison.open);
+    }
+    #[test]
+    fn vietnamese_switch_and_gallery_keep_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("ảnh 1.png");
+        let b = dir.path().join("ảnh 2.png");
+        image::RgbImage::from_pixel(230, 140, image::Rgb([20, 100, 140]))
+            .save(&a)
+            .unwrap();
+        image::RgbImage::from_pixel(140, 230, image::Rgb([140, 100, 20]))
+            .save(&b)
+            .unwrap();
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let mut app = Paperflow::new();
+        app.select_tool(Tool::CompressImages);
+        app.add_paths([a.clone(), b.clone()]);
+        frame(&mut app, &ctx, vec![], 0.);
+        // Language is immediately above the existing appearance toggle.
+        click(&mut app, &ctx, pos2(90., 653.), 0.1);
+        frame(&mut app, &ctx, vec![], 0.2);
+        assert!(app.vietnamese);
+        assert_eq!(Tool::CompressImages.info().heading, "Nén ảnh");
+        for i in 0..100 {
+            frame(&mut app, &ctx, vec![], 0.3 + i as f64 * 0.02);
+            if app.gallery.test_loaded() == 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(app.gallery.test_loaded(), 2);
+        assert_eq!(app.job().unwrap().files, vec![a, b]);
+        click(&mut app, &ctx, pos2(90., 653.), 2.6);
+        frame(&mut app, &ctx, vec![], 2.8);
+        assert!(!app.vietnamese);
+        assert_eq!(Tool::CompressImages.info().heading, "Compress images");
+        app.select_tool(Tool::MergeXml);
+        frame(&mut app, &ctx, vec![], 3.);
+        click(&mut app, &ctx, pos2(1127., 138.), 3.15);
+        assert!(ctx.memory(|m| m.any_popup_open()));
     }
     #[test]
     fn dark_mode_and_pdf_preset_controls() {

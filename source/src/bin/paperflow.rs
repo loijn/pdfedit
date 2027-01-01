@@ -6,12 +6,24 @@ use egui::{
     Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2,
 };
 use paperflow::engine::{self, Job, Operation, Report};
+macro_rules! lf {
+    ($en:literal,$vi:literal $(,$arg:expr)* $(,)?) => {
+        if vietnamese() {format!($vi $(,$arg)*)} else {format!($en $(,$arg)*)}
+    }
+}
+
 #[path = "paperflow/page_editor.rs"]
 mod page_editor;
 use page_editor::PageEditor;
 #[path = "paperflow/compression_preview.rs"]
 mod compression_preview;
 use compression_preview::{Comparison, Options as ComparisonOptions};
+#[path = "paperflow/image_gallery.rs"]
+mod image_gallery;
+use image_gallery::Gallery;
+#[path = "paperflow/i18n.rs"]
+mod i18n;
+use i18n::{localize_message, set_vietnamese, tr, vietnamese};
 use std::{
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver},
@@ -180,38 +192,38 @@ impl Tool {
         use Tool::*;
         match self {
             Merge => ToolInfo {
-                name: "Merge PDFs",
-                heading: "Merge PDFs",
-                description: "Combine documents in the order you arrange them.",
-                run: "Merge PDFs",
+                name: tr("Merge PDFs"),
+                heading: tr("Merge PDFs"),
+                description: tr("Combine documents in the order you arrange them."),
+                run: tr("Merge PDFs"),
                 first: "",
                 first_hint: "",
                 first_default: "",
                 second: "",
                 second_default: "",
-                option: "Create bookmarks for each file",
+                option: tr("Create bookmarks for each file"),
                 option_default: true,
-                needs: "Add one or more PDFs",
+                needs: tr("Add one or more PDFs"),
             },
             MergeXml => ToolInfo {
-                name: "Merge XML",
-                heading: "Merge XML files",
-                description: "Combine complete XML documents into one valid XML file.",
-                run: "Merge XML",
+                name: tr("Merge XML"),
+                heading: tr("Merge XML files"),
+                description: tr("Combine complete XML documents into one valid XML file."),
+                run: tr("Merge XML"),
                 first: "",
                 first_hint: "",
                 first_default: "",
                 second: "",
                 second_default: "",
-                option: "Include source filenames",
+                option: tr("Include source filenames"),
                 option_default: true,
-                needs: "Add one or more XML files",
+                needs: tr("Add one or more XML files"),
             },
             ImagesPdf => ToolInfo {
-                name: "Images to PDF",
-                heading: "Images to PDF",
-                description: "Convert and combine images into a single PDF.",
-                run: "Convert to PDF",
+                name: tr("Images to PDF"),
+                heading: tr("Images to PDF"),
+                description: tr("Convert and combine images into a single PDF."),
+                run: tr("Convert to PDF"),
                 first: "",
                 first_hint: "",
                 first_default: "A4",
@@ -219,13 +231,13 @@ impl Tool {
                 second_default: "",
                 option: "",
                 option_default: false,
-                needs: "Add one or more images",
+                needs: tr("Add one or more images"),
             },
             CustomSplit => ToolInfo {
-                name: "Custom split",
-                heading: "Custom split",
-                description: "Preview every page, then choose which pages to keep or remove.",
-                run: "Save kept pages",
+                name: tr("Custom split"),
+                heading: tr("Custom split"),
+                description: tr("Preview every page, then choose which pages to keep or remove."),
+                run: tr("Save kept pages"),
                 first: "",
                 first_hint: "",
                 first_default: "",
@@ -233,69 +245,69 @@ impl Tool {
                 second_default: "",
                 option: "",
                 option_default: false,
-                needs: "Choose one PDF",
+                needs: tr("Choose one PDF"),
             },
             SplitEvery => ToolInfo {
-                name: "Every N pages",
-                heading: "Split by page count",
-                description: "Break one PDF into smaller, equal-sized groups.",
-                run: "Split PDF",
-                first: "Pages per output",
-                first_hint: "For example, 5 pages per file.",
+                name: tr("Every N pages"),
+                heading: tr("Split by page count"),
+                description: tr("Break one PDF into smaller, equal-sized groups."),
+                run: tr("Split PDF"),
+                first: tr("Pages per output"),
+                first_hint: tr("For example, 5 pages per file."),
                 first_default: "1",
                 second: "",
                 second_default: "",
                 option: "",
                 option_default: false,
-                needs: "Add exactly one PDF",
+                needs: tr("Add exactly one PDF"),
             },
             SplitAfter => ToolInfo {
-                name: "After pages",
-                heading: "Split after pages",
-                description: "Start a new document after each specified page.",
-                run: "Split PDF",
-                first: "Split after pages",
-                first_hint: "For example, 2, 5, 10",
+                name: tr("After pages"),
+                heading: tr("Split after pages"),
+                description: tr("Start a new document after each specified page."),
+                run: tr("Split PDF"),
+                first: tr("Split after pages"),
+                first_hint: tr("For example, 2, 5, 10"),
                 first_default: "2,5",
                 second: "",
                 second_default: "",
                 option: "",
                 option_default: false,
-                needs: "Add exactly one PDF",
+                needs: tr("Add exactly one PDF"),
             },
             SplitBookmarks => ToolInfo {
-                name: "By bookmarks",
-                heading: "Split by bookmarks",
-                description: "Create parts at a selected level of the PDF outline.",
-                run: "Split PDF",
-                first: "Bookmark level",
-                first_hint: "1 is the top level of the outline.",
+                name: tr("By bookmarks"),
+                heading: tr("Split by bookmarks"),
+                description: tr("Create parts at a selected level of the PDF outline."),
+                run: tr("Split PDF"),
+                first: tr("Bookmark level"),
+                first_hint: tr("1 is the top level of the outline."),
                 first_default: "1",
                 second: "",
                 second_default: "",
                 option: "",
                 option_default: false,
-                needs: "Add exactly one PDF",
+                needs: tr("Add exactly one PDF"),
             },
             SplitSize => ToolInfo {
-                name: "By file size",
-                heading: "Split by file size",
-                description: "Create parts based on the actual serialized PDF size.",
-                run: "Split PDF",
-                first: "Maximum size (MiB)",
-                first_hint: "An oversized single page is kept intact.",
+                name: tr("By file size"),
+                heading: tr("Split by file size"),
+                description: tr("Create parts based on the actual serialized PDF size."),
+                run: tr("Split PDF"),
+                first: tr("Maximum size (MiB)"),
+                first_hint: tr("An oversized single page is kept intact."),
                 first_default: "10",
                 second: "",
                 second_default: "",
                 option: "",
                 option_default: false,
-                needs: "Add exactly one PDF",
+                needs: tr("Add exactly one PDF"),
             },
             CompressPdf => ToolInfo {
-                name: "Compress PDFs",
-                heading: "Compress PDFs",
-                description: "Reduce file size while retaining original pages and text.",
-                run: "Compress PDFs",
+                name: tr("Compress PDFs"),
+                heading: tr("Compress PDFs"),
+                description: tr("Reduce file size while retaining original pages and text."),
+                run: tr("Compress PDFs"),
                 first: "",
                 first_hint: "",
                 first_default: "",
@@ -303,13 +315,15 @@ impl Tool {
                 second_default: "",
                 option: "",
                 option_default: false,
-                needs: "Add one or more PDFs",
+                needs: tr("Add one or more PDFs"),
             },
             CompressImages => ToolInfo {
-                name: "Compress images",
-                heading: "Compress images",
-                description: "Optimize image files in batches without changing their dimensions.",
-                run: "Compress images",
+                name: tr("Compress images"),
+                heading: tr("Compress images"),
+                description: tr(
+                    "Optimize image files in batches without changing their dimensions.",
+                ),
+                run: tr("Compress images"),
                 first: "",
                 first_hint: "",
                 first_default: "",
@@ -317,49 +331,49 @@ impl Tool {
                 second_default: "",
                 option: "",
                 option_default: false,
-                needs: "Add one or more images",
+                needs: tr("Add one or more images"),
             },
             Rotate => ToolInfo {
-                name: "Rotate pages",
-                heading: "Rotate pages",
-                description: "Change page orientation without re-rendering the PDF.",
-                run: "Rotate pages",
-                first: "Page selection",
-                first_hint: "All, odd, even, or page ranges.",
+                name: tr("Rotate pages"),
+                heading: tr("Rotate pages"),
+                description: tr("Change page orientation without re-rendering the PDF."),
+                run: tr("Rotate pages"),
+                first: tr("Page selection"),
+                first_hint: tr("All, odd, even, or page ranges."),
                 first_default: "all",
-                second: "Clockwise rotation",
+                second: tr("Clockwise rotation"),
                 second_default: "90",
                 option: "",
                 option_default: false,
-                needs: "Add exactly one PDF",
+                needs: tr("Add exactly one PDF"),
             },
             Mix => ToolInfo {
-                name: "Alternate mix",
-                heading: "Alternate mix",
-                description: "Interleave pages from two PDFs in repeating groups.",
-                run: "Mix PDFs",
-                first: "Pages from first document",
-                first_hint: "Number of pages per turn.",
+                name: tr("Alternate mix"),
+                heading: tr("Alternate mix"),
+                description: tr("Interleave pages from two PDFs in repeating groups."),
+                run: tr("Mix PDFs"),
+                first: tr("Pages from first document"),
+                first_hint: tr("Number of pages per turn."),
                 first_default: "1",
-                second: "Pages from second document",
+                second: tr("Pages from second document"),
                 second_default: "1",
-                option: "Reverse the second document",
+                option: tr("Reverse the second document"),
                 option_default: false,
-                needs: "Add exactly two PDFs",
+                needs: tr("Add exactly two PDFs"),
             },
             BackPages => ToolInfo {
-                name: "Insert back pages",
-                heading: "Insert back pages",
-                description: "Interleave front and back scans of equal page counts.",
-                run: "Insert back pages",
+                name: tr("Insert back pages"),
+                heading: tr("Insert back pages"),
+                description: tr("Interleave front and back scans of equal page counts."),
+                run: tr("Insert back pages"),
                 first: "",
                 first_hint: "",
                 first_default: "",
                 second: "",
                 second_default: "",
-                option: "Reverse the back-page document",
+                option: tr("Reverse the back-page document"),
                 option_default: true,
-                needs: "Add exactly two PDFs",
+                needs: tr("Add exactly two PDFs"),
             },
         }
     }
@@ -585,9 +599,12 @@ fn card() -> Frame {
 fn caption(ui: &mut Ui, s: impl Into<String>) {
     ui.label(RichText::new(s.into()).color(muted()).size(13.0));
 }
-fn compression_info(ui: &mut Ui, pdf: bool) {
+fn tool_info_popup(ui: &mut Ui, tool: Tool) {
+    info_popup(ui, tool, false);
+}
+fn info_popup(ui: &mut Ui, tool: Tool, output: bool) {
     let (rect, r) = ui.allocate_exact_size(vec2(26., 26.), Sense::click());
-    let id = ui.make_persistent_id("compression-info-popup");
+    let id = ui.make_persistent_id(("tool-info-popup", tool.slot(), tool as u8, output));
     let is_open = ui.memory(|m| m.is_popup_open(id));
     let hover = motion(ui, &r, true);
     let press = press_motion(ui, &r, true);
@@ -613,7 +630,7 @@ fn compression_info(ui: &mut Ui, pdf: bool) {
             muted()
         },
     );
-    let r = r.on_hover_text("Compression information");
+    let r = r.on_hover_text(tr("Tool information"));
     if r.clicked() {
         ui.memory_mut(|m| m.toggle_popup(id));
     }
@@ -625,18 +642,66 @@ fn compression_info(ui: &mut Ui, pdf: bool) {
         |ui| {
             ui.set_min_width(300.);
             ui.set_max_width(330.);
-            heading(ui, "Compression information");
-            if pdf {
-                caption(ui,"Lossless optimizes streams and embedded images without reducing quality. Balanced and Maximum reduce only eligible raster image detail; text and vectors remain intact.");
+            heading(
+                ui,
+                if output {
+                    tr("Output")
+                } else if tool.compression() {
+                    tr("Compression information")
+                } else {
+                    tr("Tool information")
+                },
+            );
+            if output {
+                if tool.compression() {
+                    caption(ui,tr("Separate files with _compressed suffixes are saved in the destination folder."));
+                } else if tool.split() {
+                    caption(
+                        ui,
+                        tr("Numbered PDF parts are written into the selected folder."),
+                    );
+                } else {
+                    caption(ui, tr("Choose a new output file."));
+                }
                 ui.add_space(5.);
-                caption(ui,"Signed and encrypted PDFs are left unchanged. Strip metadata removes supported document Info/XMP and descriptive JPEG metadata; attachments and bookmarks are retained.");
-            } else {
-                caption(ui,"Lossless supports JPEG and PNG; BMP/PNM may convert to PNG. Adjust quality supports JPEG and opaque PNG. Lower quality may introduce artifacts and is not a target file size.");
-                ui.add_space(5.);
-                caption(ui,"Strip metadata removes supported EXIF, XMP, IPTC, comments and PNG text/time data. Orientation and color information are retained. Unsupported formats may be unchanged.");
+                caption(ui, tr("Original documents are never overwritten."));
+                return;
             }
-            ui.add_space(5.);
-            caption(ui,"Already optimized or protected files may not shrink. Metadata removal can make a PDF slightly larger. This is not a complete privacy sanitization tool.");
+            if tool == Tool::CompressPdf {
+                caption(ui,tr("Lossless optimizes streams and embedded images without reducing quality. Balanced and Maximum reduce only eligible raster image detail; text and vectors remain intact."));
+                ui.add_space(5.);
+                caption(ui,tr("Signed and encrypted PDFs are left unchanged. Strip metadata removes supported document Info/XMP and descriptive JPEG metadata; attachments and bookmarks are retained."));
+            } else if tool == Tool::CompressImages {
+                caption(ui,tr("Lossless supports JPEG and PNG; BMP/PNM may convert to PNG. Adjust quality supports JPEG and opaque PNG. Lower quality may introduce artifacts and is not a target file size."));
+                ui.add_space(5.);
+                caption(ui,tr("Strip metadata removes supported EXIF, XMP, IPTC, comments and PNG text/time data. Orientation and color information are retained. Unsupported formats may be unchanged."));
+            } else {
+                let paragraphs: &[&str] = match tool {
+                    Tool::Merge => &[tr("Clickable contents with filenames and page numbers. Manual moves disable auto-sort."), tr("Keep metadata & attachments preserves supported source metadata and embedded files.")],
+                    Tool::MergeXml => &[tr("Each input retains its own XML structure. Source filenames appear as wrapper attributes when enabled."), tr("Output: UTF-8 XML with a single MergedDocuments root."), tr("Digital signatures and source schemas are not guaranteed to remain valid.")],
+                    Tool::ImagesPdf => &[tr("One page per image. JPEGs and compatible PNGs are embedded directly; transparency is placed on white paper."), tr("First frame of animated or multi-image files. Common formats are built in; others depend on Windows codecs."), tr("A4 fits the image on a standard page; Image size follows its pixel dimensions.")],
+                    Tool::Mix => &[tr("Pages alternate between the two input PDFs in the group sizes you enter. Reverse the second document if needed.")],
+                    Tool::BackPages => &[tr("The first PDF contains the front pages. The second PDF contains the corresponding backs.")],
+                    Tool::CustomSplit => &[tr("Check the pages to keep. Click any page to preview it. Unchecked pages are omitted from the saved PDF.")],
+                    Tool::SplitEvery | Tool::SplitAfter | Tool::SplitBookmarks | Tool::SplitSize => &[tool.info().first_hint, tr("Numbered PDF parts are written into the selected folder.")],
+                    Tool::Rotate => &[tr("All, odd, even, or page ranges."), tr("Preview the selected rotation before saving a new PDF.")],
+                    _ => &[],
+                };
+                for paragraph in paragraphs {
+                    caption(ui, *paragraph);
+                    ui.add_space(5.);
+                }
+            }
+            if tool.compression() {
+                ui.add_space(5.);
+                caption(ui,tr("Already optimized or protected files may not shrink. Metadata removal can make a PDF slightly larger. This is not a complete privacy sanitization tool."));
+                ui.add_space(5.);
+            }
+            if tool.compression() {
+                caption(ui,tr("Separate files with _compressed suffixes are saved in the destination folder."));
+                ui.add_space(5.);
+            }
+            caption(ui, tr("Original documents are never overwritten."));
         },
     );
 }
@@ -741,7 +806,15 @@ fn animated_button(
         ui.painter()
             .rect(drawn, 8., fill, border, StrokeKind::Inside);
         if !text.is_empty() {
-            let font = egui::TextStyle::Button.resolve(ui.style());
+            let mut font = egui::TextStyle::Button.resolve(ui.style());
+            let extent = ui
+                .painter()
+                .layout_no_wrap(text.to_owned(), font.clone(), ink())
+                .size()
+                .x;
+            if extent > rect.width() - 12. {
+                font.size *= ((rect.width() - 12.) / extent).max(0.70);
+            }
             let fg = if primary {
                 Color32::WHITE
             } else if enabled {
@@ -788,7 +861,13 @@ fn animated_choice(ui: &mut Ui, selected: bool, text: &str) -> bool {
 fn animated_check(ui: &mut Ui, value: &mut bool, text: &str) -> egui::Response {
     let height = ui.spacing().interact_size.y.max(23.);
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let galley = ui.painter().layout_no_wrap(text.into(), font, ink());
+    let max = (ui.available_width() - 27.).max(40.);
+    let galley = if vietnamese() {
+        ui.painter().layout(text.into(), font, ink(), max)
+    } else {
+        ui.painter().layout_no_wrap(text.into(), font, ink())
+    };
+    let height = height.max(galley.size().y + 4.);
     let (rect, mut r) = ui.allocate_exact_size(
         vec2((galley.size().x + 27.).min(ui.available_width()), height),
         Sense::click(),
@@ -987,6 +1066,8 @@ enum Phase {
 }
 struct Paperflow {
     dark: bool,
+    vietnamese: bool,
+    gallery: Gallery,
     pdf_compression: u8,
     tool: Tool,
     files: Vec<FileEntry>,
@@ -1022,6 +1103,8 @@ impl Paperflow {
         let t = Tool::Merge.info();
         Self {
             dark: false,
+            vietnamese: false,
+            gallery: Gallery::default(),
             pdf_compression: 0,
             tool: Tool::Merge,
             files: Vec::new(),
@@ -1157,15 +1240,29 @@ impl Paperflow {
     }
     #[cfg(windows)]
     fn add_dialog(&mut self) {
-        let mut dialog =
-            rfd::FileDialog::new().set_title(format!("Add {} files", self.tool.file_type()));
+        let mut dialog = rfd::FileDialog::new().set_title(if vietnamese() {
+            format!(
+                "Thêm tệp {}",
+                if self.tool.image_input() {
+                    "ảnh"
+                } else {
+                    self.tool.file_type()
+                }
+            )
+        } else {
+            format!("Add {} files", self.tool.file_type())
+        });
         if self.tool.image_input() {
             dialog = dialog
-                .add_filter("Image files", paperflow::images::EXTENSIONS)
-                .add_filter("All files", &["*"]);
+                .add_filter(tr("Image files"), paperflow::images::EXTENSIONS)
+                .add_filter(tr("All files"), &["*"]);
         } else {
             dialog = dialog.add_filter(
-                format!("{} documents", self.tool.file_type()),
+                if vietnamese() {
+                    format!("Tài liệu {}", self.tool.file_type())
+                } else {
+                    format!("{} documents", self.tool.file_type())
+                },
                 &[self.tool.extension()],
             );
         }
@@ -1187,19 +1284,23 @@ impl Paperflow {
     #[cfg(windows)]
     fn output_dialog(&mut self) {
         let dlg = rfd::FileDialog::new().set_title(if self.tool.output_folder() {
-            "Choose output folder"
+            tr("Choose output folder")
         } else {
             if self.tool.xml() {
-                "Save output XML"
+                tr("Save output XML")
             } else {
-                "Save output PDF"
+                tr("Save output PDF")
             }
         });
         let path = if self.tool.output_folder() {
             dlg.pick_folder()
         } else {
             let mut dlg = dlg.add_filter(
-                format!("{} documents", if self.tool.xml() { "XML" } else { "PDF" }),
+                format!(
+                    "{} {}",
+                    tr("Documents"),
+                    if self.tool.xml() { "XML" } else { "PDF" }
+                ),
                 &[self.tool.extension()],
             );
             let p = Path::new(&self.output);
@@ -1467,7 +1568,7 @@ impl Paperflow {
             vec2(
                 ui.available_width(),
                 if ui.ctx().screen_rect().height() < 700.0 {
-                    27.0
+                    25.0
                 } else {
                     31.0
                 },
@@ -1532,7 +1633,7 @@ impl Paperflow {
                 ui.add_space(if compact { 7.0 } else { 12.0 });
                 for (group, tools) in [
                     (
-                        "ORGANIZE",
+                        tr("ORGANIZE"),
                         &[
                             Tool::Merge,
                             Tool::MergeXml,
@@ -1542,7 +1643,7 @@ impl Paperflow {
                         ][..],
                     ),
                     (
-                        "SPLIT",
+                        tr("SPLIT"),
                         &[
                             Tool::CustomSplit,
                             Tool::SplitEvery,
@@ -1552,7 +1653,7 @@ impl Paperflow {
                         ][..],
                     ),
                     (
-                        "EDIT",
+                        tr("EDIT"),
                         &[Tool::Rotate, Tool::CompressPdf, Tool::CompressImages][..],
                     ),
                 ] {
@@ -1577,7 +1678,7 @@ impl Paperflow {
                         let (r, _) = ui.allocate_exact_size(vec2(9., 10.), Sense::hover());
                         ui.painter().circle_filled(r.center(), 3.5, mint());
                         ui.label(
-                            RichText::new("Local processing")
+                            RichText::new(tr("Local processing"))
                                 .size(12.0)
                                 .color(nav_muted()),
                         );
@@ -1610,7 +1711,11 @@ impl Paperflow {
                             blend(nav_active(), accent_light(), hot * 0.55),
                         );
                     }
-                    let label = if self.dark { "Light mode" } else { "Dark mode" };
+                    let label = if self.dark {
+                        tr("Light mode")
+                    } else {
+                        tr("Dark mode")
+                    };
                     ui.painter().text(
                         r.left_center() + vec2(31., 0.),
                         Align2::LEFT_CENTER,
@@ -1618,10 +1723,44 @@ impl Paperflow {
                         FontId::proportional(13.),
                         Color32::WHITE,
                     );
-                    if response.on_hover_text("Switch appearance").clicked() {
+                    if response.on_hover_text(tr("Switch appearance")).clicked() {
                         self.dark = !self.dark;
                         #[cfg(windows)]
                         save_theme(self.dark);
+                        ctx.request_repaint();
+                    }
+                    let (r, response) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
+                    let hot = motion(ui, &response, true).max(press_motion(ui, &response, true));
+                    let p = ui.painter();
+                    p.rect_filled(r, 7., blend(nav_active(), accent_light(), hot * 0.55));
+                    let c = r.left_center() + vec2(15., 0.);
+                    let stroke = Stroke::new(1.3_f32, mint());
+                    p.circle_stroke(c, 7., stroke);
+                    p.line_segment([c - vec2(7., 0.), c + vec2(7., 0.)], stroke);
+                    p.line_segment([c - vec2(0., 7.), c + vec2(0., 7.)], stroke);
+                    p.text(
+                        r.left_center() + vec2(31., 0.),
+                        Align2::LEFT_CENTER,
+                        tr("Switch language"),
+                        FontId::proportional(13.),
+                        Color32::WHITE,
+                    );
+                    p.text(
+                        r.right_center() - vec2(9., 0.),
+                        Align2::RIGHT_CENTER,
+                        if self.vietnamese { "VI" } else { "EN" },
+                        FontId::proportional(11.),
+                        mint(),
+                    );
+                    if response
+                        .on_hover_text(tr("Switch between English and Vietnamese"))
+                        .clicked()
+                    {
+                        self.vietnamese = !self.vietnamese;
+                        #[cfg(windows)]
+                        save_language(self.vietnamese);
+                        ctx.memory_mut(|m| m.close_popup());
                         ctx.request_repaint();
                     }
                     ui.add_space(3.0);
@@ -1659,11 +1798,14 @@ impl Paperflow {
                     }
                     ui.add(
                         egui::Label::new(
-                            RichText::new(&self.status).size(13.0).strong().color(color),
+                            RichText::new(localize_message(&self.status))
+                                .size(13.0)
+                                .strong()
+                                .color(color),
                         )
                         .truncate(),
                     )
-                    .on_hover_text(&self.status);
+                    .on_hover_text(localize_message(&self.status));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let ready = !self.busy()
                             && self.tool.count_valid(self.files.len())
@@ -1672,7 +1814,7 @@ impl Paperflow {
                         if primary(
                             ui,
                             if self.busy() {
-                                "Processing…"
+                                tr("Processing…")
                             } else {
                                 self.tool.info().run
                             },
@@ -1683,7 +1825,7 @@ impl Paperflow {
                         }
                         if secondary(
                             ui,
-                            "Open output",
+                            tr("Open output"),
                             vec2(120., 40.),
                             !self.busy() && self.last_folder.is_some(),
                         ) {
@@ -1698,7 +1840,14 @@ impl Paperflow {
             ui.set_width(width - 36.0);
             ui.set_min_height(292.0);
             ui.horizontal(|ui| {
-                heading(ui, "Documents");
+                heading(
+                    ui,
+                    if self.tool == Tool::CompressImages {
+                        tr("Images")
+                    } else {
+                        tr("Documents")
+                    },
+                );
                 ui.label(
                     RichText::new(format!("{}", self.files.len()))
                         .size(12.0)
@@ -1709,11 +1858,11 @@ impl Paperflow {
                     if primary(
                         ui,
                         if self.tool.image_input() {
-                            "+ Add images"
+                            tr("+ Add images")
                         } else if self.tool.xml() {
-                            "+ Add XMLs"
+                            tr("+ Add XMLs")
                         } else {
-                            "+ Add PDFs"
+                            tr("+ Add PDFs")
                         },
                         vec2(112., 34.),
                         !self.busy(),
@@ -1721,7 +1870,7 @@ impl Paperflow {
                         self.add_dialog();
                     }
                     if !self.files.is_empty()
-                        && secondary(ui, "Clear", vec2(62., 34.), !self.busy())
+                        && secondary(ui, tr("Clear"), vec2(62., 34.), !self.busy())
                     {
                         self.files.clear();
                         self.output.clear();
@@ -1778,11 +1927,11 @@ impl Paperflow {
                     c + vec2(0., 2.),
                     Align2::CENTER_CENTER,
                     if self.tool.image_input() {
-                        "Drop images here"
+                        tr("Drop images here")
                     } else if self.tool.xml() {
-                        "Drop XML files here"
+                        tr("Drop XML files here")
                     } else {
-                        "Drop PDFs here"
+                        tr("Drop PDFs here")
                     },
                     FontId::proportional(18.0),
                     ink(),
@@ -1790,7 +1939,7 @@ impl Paperflow {
                 ui.painter().text(
                     c + vec2(0., 26.),
                     Align2::CENTER_CENTER,
-                    "or click to browse",
+                    tr("or click to browse"),
                     FontId::proportional(13.0),
                     muted(),
                 );
@@ -1802,97 +1951,111 @@ impl Paperflow {
                 caption(
                     ui,
                     if self.tool.compression() {
-                        "Each file is compressed separately."
+                        tr("Each file is compressed separately.")
                     } else {
-                        "Files are processed from top to bottom."
+                        tr("Files are processed from top to bottom.")
                     },
                 );
                 let mut command = None;
-                ScrollArea::vertical()
-                    .id_salt("file-queue")
-                    .max_height(196.0)
-                    .auto_shrink([false, false])
-                    .show_rows(ui, 59.0, self.files.len(), |ui, range| {
-                        for index in range {
-                            let f = &self.files[index];
-                            let row_color = if index % 2 == 0 {
-                                stripe()
-                            } else {
-                                card_color()
-                            };
-                            Frame::new()
-                                .fill(row_color)
-                                .stroke(Stroke::new(1.0_f32, border()))
-                                .corner_radius(8)
-                                .inner_margin(Margin::symmetric(10, 8))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(format!("{:02}", index + 1))
-                                                .color(muted())
-                                                .size(12.0)
-                                                .monospace(),
-                                        );
-                                        let (r, _) =
-                                            ui.allocate_exact_size(vec2(34., 38.), Sense::hover());
-                                        document_icon(ui.painter(), r, accent_light(), accent());
-                                        let right = 100.0;
-                                        let content =
-                                            (ui.available_width() - right - 12.0).max(65.0);
-                                        ui.allocate_ui_with_layout(
-                                            vec2(content, 38.0),
-                                            Layout::top_down(Align::Min),
-                                            |ui| {
-                                                ui.spacing_mut().item_spacing.y = 2.0;
-                                                label_trunc(ui, f.name(), ink(), 14.0);
-                                                label_trunc(
-                                                    ui,
-                                                    format!(
-                                                        "{}  ·  {}",
-                                                        human_size(f.bytes),
-                                                        f.folder()
-                                                    ),
-                                                    muted(),
-                                                    11.0,
-                                                );
-                                            },
-                                        );
-                                        ui.with_layout(
-                                            Layout::right_to_left(Align::Center),
-                                            |ui| {
-                                                ui.spacing_mut().item_spacing.x = 3.0;
-                                                if small_icon_button(
-                                                    ui,
-                                                    0,
-                                                    !self.busy(),
-                                                    "Remove document",
-                                                ) {
-                                                    command = Some((index, 0));
-                                                }
-                                                if small_icon_button(
-                                                    ui,
-                                                    1,
-                                                    !self.busy() && index + 1 < self.files.len(),
-                                                    "Move down",
-                                                ) {
-                                                    command = Some((index, 1));
-                                                }
-                                                if small_icon_button(
-                                                    ui,
-                                                    -1,
-                                                    !self.busy() && index > 0,
-                                                    "Move up",
-                                                ) {
-                                                    command = Some((index, -1));
-                                                }
-                                            },
-                                        );
+                if self.tool == Tool::CompressImages {
+                    command = self
+                        .gallery
+                        .show(ui, &self.files, self.phase == Phase::Running);
+                } else {
+                    ScrollArea::vertical()
+                        .id_salt("file-queue")
+                        .max_height(196.0)
+                        .auto_shrink([false, false])
+                        .show_rows(ui, 59.0, self.files.len(), |ui, range| {
+                            for index in range {
+                                let f = &self.files[index];
+                                let row_color = if index % 2 == 0 {
+                                    stripe()
+                                } else {
+                                    card_color()
+                                };
+                                Frame::new()
+                                    .fill(row_color)
+                                    .stroke(Stroke::new(1.0_f32, border()))
+                                    .corner_radius(8)
+                                    .inner_margin(Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(format!("{:02}", index + 1))
+                                                    .color(muted())
+                                                    .size(12.0)
+                                                    .monospace(),
+                                            );
+                                            let (r, _) = ui.allocate_exact_size(
+                                                vec2(34., 38.),
+                                                Sense::hover(),
+                                            );
+                                            document_icon(
+                                                ui.painter(),
+                                                r,
+                                                accent_light(),
+                                                accent(),
+                                            );
+                                            let right = 100.0;
+                                            let content =
+                                                (ui.available_width() - right - 12.0).max(65.0);
+                                            ui.allocate_ui_with_layout(
+                                                vec2(content, 38.0),
+                                                Layout::top_down(Align::Min),
+                                                |ui| {
+                                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                                    label_trunc(ui, f.name(), ink(), 14.0);
+                                                    label_trunc(
+                                                        ui,
+                                                        format!(
+                                                            "{}  ·  {}",
+                                                            human_size(f.bytes),
+                                                            f.folder()
+                                                        ),
+                                                        muted(),
+                                                        11.0,
+                                                    );
+                                                },
+                                            );
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    ui.spacing_mut().item_spacing.x = 3.0;
+                                                    if small_icon_button(
+                                                        ui,
+                                                        0,
+                                                        !self.busy(),
+                                                        tr("Remove document"),
+                                                    ) {
+                                                        command = Some((index, 0));
+                                                    }
+                                                    if small_icon_button(
+                                                        ui,
+                                                        1,
+                                                        !self.busy()
+                                                            && index + 1 < self.files.len(),
+                                                        tr("Move down"),
+                                                    ) {
+                                                        command = Some((index, 1));
+                                                    }
+                                                    if small_icon_button(
+                                                        ui,
+                                                        -1,
+                                                        !self.busy() && index > 0,
+                                                        tr("Move up"),
+                                                    ) {
+                                                        command = Some((index, -1));
+                                                    }
+                                                },
+                                            );
+                                        });
                                     });
-                                });
-                            ui.add_space(3.0);
-                        }
-                    });
+                                ui.add_space(3.0);
+                            }
+                        });
+                }
                 if let Some((i, dir)) = command {
                     if dir == 0 {
                         self.files.remove(i);
@@ -1912,10 +2075,10 @@ impl Paperflow {
                 ui.add_space(2.0);
                 caption(
                     ui,
-                    format!(
+                    localize_message(&format!(
                         "{} total",
                         human_size(self.files.iter().map(|f| f.bytes).sum())
-                    ),
+                    )),
                 );
             }
         });
@@ -1923,22 +2086,19 @@ impl Paperflow {
     fn settings_card(&mut self, ui: &mut Ui, width: f32) {
         let info = self.tool.info();
         card().show(ui,|ui|{
-            ui.set_width(width-36.0);ui.set_min_height(292.0);
+            ui.set_width(width-36.0);ui.set_max_width(width-36.0);ui.set_min_height(292.0);
             if self.tool==Tool::Merge || self.tool.xml() || self.tool.images() || self.tool.compression() {
                 ui.spacing_mut().interact_size.y=24.0;
                 ui.spacing_mut().item_spacing.y=5.0;
             }
             ui.horizontal(|ui|{
-                heading(ui,"Settings");
-                if self.tool.compression(){
-                    ui.with_layout(Layout::right_to_left(Align::Center),|ui|compression_info(ui,self.tool==Tool::CompressPdf));
-                }
+                heading(ui,tr("Settings"));
+                ui.with_layout(Layout::right_to_left(Align::Center),|ui|tool_info_popup(ui,self.tool));
             });ui.add_space(7.0);
             ui.add_enabled_ui(!self.busy(),|ui|{
                 if !info.first.is_empty(){
                     ui.label(RichText::new(info.first).strong().size(13.0));
                     let r=ui.add_sized(vec2(ui.available_width(),33.0),TextEdit::singleline(&mut self.first).margin(Margin::symmetric(8,6)));animated_outline(ui,&r);
-                    caption(ui,info.first_hint);
                     ui.add_space(7.0);
                 }
                 if !info.second.is_empty(){
@@ -1949,102 +2109,90 @@ impl Paperflow {
                     ui.add_space(7.0);
                 }
                 if self.tool.compression(){
-                    ui.label(RichText::new("Compression mode").strong());
+                    ui.label(RichText::new(tr("Compression mode")).strong());
                     if self.tool==Tool::CompressPdf {
-                        ui.horizontal_wrapped(|ui|{
-                            for (i,label) in [(0,"Lossless"),(1,"Balanced"),(2,"Maximum")] {
+                        let choices = |ui:&mut Ui| {
+                            for (i,label) in [(0,tr("Lossless")),(1,tr("Balanced")),(2,tr("Maximum"))] {
                                 if animated_choice(ui,self.pdf_compression==i,label){self.pdf_compression=i;}
                             }
-                        });
+                        };
+                        if vietnamese() && width<320. {ui.vertical(choices);}else{ui.horizontal_wrapped(choices);}
                         match self.pdf_compression{
-                            1=>compression_warning(ui,"Some image artifacts are possible.",false),
-                            2=>compression_warning(ui,"High compression: visible artifacts and reduced scanned-text legibility are likely.",true),
+                            1=>compression_warning(ui,tr("Some image artifacts are possible."),false),
+                            2=>compression_warning(ui,tr("High compression: visible artifacts and reduced scanned-text legibility are likely."),true),
                             _=>{}
                         }
                     }else{
-                        ui.horizontal(|ui|{
-                            if animated_choice(ui,!self.compression_lossy,"Lossless"){self.compression_lossy=false;}
-                            if animated_choice(ui,self.compression_lossy,"Adjust quality"){self.compression_lossy=true;}
-                        });
+                        let choices=|ui:&mut Ui|{
+                            if animated_choice(ui,!self.compression_lossy,tr("Lossless")){self.compression_lossy=false;}
+                            if animated_choice(ui,self.compression_lossy,tr("Adjust quality")){self.compression_lossy=true;}
+                        };
+                        if vietnamese() && width<320. {ui.vertical(choices);}else{ui.horizontal_wrapped(choices);}
                         if self.compression_lossy {
                             ui.add_space(5.);
-                            ui.horizontal(|ui|{
-                                ui.label(RichText::new("Quality").strong());
+                            let quality=|ui:&mut Ui|{
+                                ui.label(RichText::new(tr("Quality")).strong());
                                 compression_quality_slider(ui,&mut self.compression_quality);
-                            });
+                            };
+                            if vietnamese()&&width<320.{ui.vertical(quality);}else{ui.horizontal(quality);}
                             let high=self.compression_quality<=45;
-                            let message=if high{"High compression: visible artifacts and reduced text legibility are likely."}else if self.compression_quality<=70{"Artifacts may be visible on text and fine lines."}else{"Lossy: image detail may be altered."};
+                            let message=if high{tr("High compression: visible artifacts and reduced text legibility are likely.")}else if self.compression_quality<=70{tr("Artifacts may be visible on text and fine lines.")}else{tr("Lossy: image detail may be altered.")};
                             compression_warning(ui,message,high);
                         }
                     }
                     ui.add_space(7.);
                     ui.separator();
                     ui.add_space(3.);
-                    animated_check(ui,&mut self.strip_metadata,"Strip metadata").on_hover_text("Remove supported descriptive metadata; keep orientation and color data.");
+                    animated_check(ui,&mut self.strip_metadata,tr("Strip metadata")).on_hover_text(tr("Remove supported descriptive metadata; keep orientation and color data."));
                     ui.add_space(7.);
                     let opts=ComparisonOptions{pdf:self.tool==Tool::CompressPdf,mode:self.compression_mode(),strip:self.strip_metadata};
                     let preview_enabled=!self.files.is_empty()&&!self.comparison.working();
                     let preview_width=ui.available_width();
-                    if secondary(ui,"Preview comparison…",vec2(preview_width,34.),preview_enabled){
+                    if secondary(ui,tr("Preview comparison…"),vec2(preview_width,34.),preview_enabled){
                         self.comparison.open_file(&self.files,opts,ui.ctx());
                     }
                 }else if self.tool.images(){
-                    ui.label(RichText::new("Page size").strong());
-                    ui.horizontal(|ui|{
+                    ui.label(RichText::new(tr("Page size")).strong());
+                    ui.horizontal_wrapped(|ui|{
                         if animated_choice(ui,self.image_size==paperflow::images::PageSize::A4,"A4"){self.image_size=paperflow::images::PageSize::A4;}
-                        if animated_choice(ui,self.image_size==paperflow::images::PageSize::Image,"Image size"){self.image_size=paperflow::images::PageSize::Image;}
+                        if animated_choice(ui,self.image_size==paperflow::images::PageSize::Image,tr("Image size")){self.image_size=paperflow::images::PageSize::Image;}
                     });
-                    if animated_check(ui,&mut self.image_auto_sort,"Sort filenames naturally").changed() && self.image_auto_sort {self.sort_files();}
+                    if animated_check(ui,&mut self.image_auto_sort,tr("Sort filenames naturally")).changed() && self.image_auto_sort {self.sort_files();}
                 } else if self.tool.xml(){
-                    animated_check(ui,&mut self.xml_filenames,"Include source filenames");
-                    if animated_check(ui,&mut self.xml_auto_sort,"Sort filenames naturally").changed() && self.xml_auto_sort {self.sort_files();}
+                    animated_check(ui,&mut self.xml_filenames,tr("Include source filenames"));
+                    if animated_check(ui,&mut self.xml_auto_sort,tr("Sort filenames naturally")).changed() && self.xml_auto_sort {self.sort_files();}
                 }else if !info.option.is_empty(){animated_check(ui,&mut self.option,info.option);}
                 if self.tool==Tool::Merge{
-                    animated_check(ui,&mut self.toc,"Add table of contents");
-                    animated_check(ui,&mut self.preserve_metadata,"Keep metadata & attachments");
-                    if animated_check(ui,&mut self.auto_sort,"Sort filenames naturally").changed() && self.auto_sort {self.sort_files();}
+                    animated_check(ui,&mut self.toc,tr("Add table of contents"));
+                    animated_check(ui,&mut self.preserve_metadata,tr("Keep metadata & attachments"));
+                    if animated_check(ui,&mut self.auto_sort,tr("Sort filenames naturally")).changed() && self.auto_sort {self.sort_files();}
                 }
             });
-            if self.tool==Tool::Merge{
-                caption(ui,"Clickable contents with filenames and page numbers. Manual moves disable auto-sort.");
-                ui.add_space(4.0);
-            }
-            if self.tool.xml(){
-                caption(ui,if self.xml_filenames{"Each input retains its own XML structure. Source filenames appear as wrapper attributes."}else{"Each original root is placed directly under the combined root."});
-                ui.add_space(6.0);
-                caption(ui,"Output: UTF-8 XML with a single MergedDocuments root.");
-                ui.add_space(4.0);
-                caption(ui,"Digital signatures and source schemas are not guaranteed to remain valid.");
-                ui.add_space(4.0);
-            }
-            if self.tool.images(){
-                caption(ui,"One page per image. JPEGs and compatible PNGs are embedded directly; transparency is placed on white paper.");
-                ui.add_space(6.0);
-                caption(ui,"First frame of animated or multi-image files. Common formats are built in; others depend on Windows codecs.");
-                ui.add_space(4.0);
-            }
-            if self.tool==Tool::BackPages{caption(ui,"The first PDF contains the front pages. The second PDF contains the corresponding backs.");}
             ui.separator();ui.add_space(5.0);
             let valid=self.tool.count_valid(self.files.len());
             ui.horizontal(|ui|{
                 let(r,_)=ui.allocate_exact_size(vec2(10.,16.),Sense::hover());ui.painter().circle_filled(r.center(),4.,if valid{accent()}else{muted()});
-                ui.label(RichText::new(if valid{"Input count ready"}else{info.needs}).color(if valid{accent()}else{muted()}).size(12.5));
+                ui.label(RichText::new(if valid{tr("Input count ready")}else{info.needs}).color(if valid{accent()}else{muted()}).size(12.5));
             });
-            if !self.tool.compression(){ui.add_space(6.0);caption(ui,"Original documents are never overwritten.");}
         });
     }
     fn output_card(&mut self, ui: &mut Ui) {
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            heading(ui, "Output");
+            ui.horizontal(|ui| {
+                heading(ui, tr("Output"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    info_popup(ui, self.tool, true)
+                });
+            });
             ui.label(
                 RichText::new(if self.tool.output_folder() {
-                    "Destination folder"
+                    tr("Destination folder")
                 } else {
                     if self.tool.xml() {
-                        "Save as XML"
+                        tr("Save as XML")
                     } else {
-                        "Save as PDF"
+                        tr("Save as PDF")
                     }
                 })
                 .size(13.)
@@ -2058,47 +2206,46 @@ impl Paperflow {
                         TextEdit::singleline(&mut self.output)
                             .margin(Margin::symmetric(8, 8))
                             .hint_text(if self.tool.output_folder() {
-                                "Choose an output folder"
+                                tr("Choose an output folder")
                             } else {
-                                "Choose a new output file"
+                                tr("Choose a new output file")
                             }),
                     );
                     animated_outline(ui, &response);
-                    if secondary(ui, "Browse…", vec2(105., 37.), true) {
+                    if secondary(ui, tr("Browse…"), vec2(105., 37.), true) {
                         self.output_dialog();
                     }
                 });
             });
-            if self.tool.split() {
-                caption(
-                    ui,
-                    "Numbered PDF parts are written into the selected folder.",
-                );
-            } else if self.tool.compression() {
-                caption(
-                    ui,
-                    "Separate files with _compressed suffixes are saved here.",
-                );
-            }
         });
     }
     fn activity(&mut self, ui: &mut Ui) {
         card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                heading(ui, "Activity");
+                heading(ui, tr("Activity"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if secondary(
                         ui,
-                        if self.activity_open { "Hide" } else { "Show" },
+                        if self.activity_open {
+                            tr("Hide")
+                        } else {
+                            tr("Show")
+                        },
                         vec2(59., 28.),
                         true,
                     ) {
                         self.activity_open = !self.activity_open
                     }
                     if self.activity_open && !self.logs.is_empty() {
-                        if secondary(ui, "Copy log", vec2(82., 28.), true) {
-                            ui.ctx().copy_text(self.logs.join("\n"));
+                        if secondary(ui, tr("Copy log"), vec2(82., 28.), true) {
+                            ui.ctx().copy_text(
+                                self.logs
+                                    .iter()
+                                    .map(|line| localize_message(line))
+                                    .collect::<Vec<_>>()
+                                    .join("\n"),
+                            );
                         }
                     }
                 });
@@ -2106,7 +2253,7 @@ impl Paperflow {
             if self.activity_open {
                 ui.add_space(2.);
                 if self.logs.is_empty() {
-                    caption(ui, "Processing messages and results will appear here.");
+                    caption(ui, tr("Processing messages and results will appear here."));
                 } else {
                     ScrollArea::vertical()
                         .id_salt("activity-scroll")
@@ -2123,7 +2270,11 @@ impl Paperflow {
                                 } else {
                                     muted()
                                 };
-                                ui.label(RichText::new(line).color(color).size(12.5));
+                                ui.label(
+                                    RichText::new(localize_message(line))
+                                        .color(color)
+                                        .size(12.5),
+                                );
                             }
                         });
                     if !self.last_files.is_empty() {
@@ -2154,20 +2305,23 @@ impl Paperflow {
                 if primary(
                     ui,
                     if self.files.is_empty() {
-                        "Choose PDF"
+                        tr("Choose PDF")
                     } else {
-                        "Change PDF"
+                        tr("Change PDF")
                     },
                     vec2(115., 34.),
                     !self.busy(),
                 ) {
                     self.add_dialog();
                 }
-                if !self.files.is_empty() && secondary(ui, "Clear", vec2(62., 34.), !self.busy()) {
+                if !self.files.is_empty()
+                    && secondary(ui, tr("Clear"), vec2(62., 34.), !self.busy())
+                {
                     self.files.clear();
                     self.editor.clear();
                     self.output.clear();
                 }
+                tool_info_popup(ui, self.tool);
             });
         });
         if let Some(file) = self.files.first() {
@@ -2178,7 +2332,7 @@ impl Paperflow {
                 14.,
             );
         } else {
-            caption(ui, "Choose or drag a PDF into the window.");
+            caption(ui, tr("Choose or drag a PDF into the window."));
         }
         self.editor
             .sync(self.files.first().map(|f| f.path.as_path()), ctx);
@@ -2204,21 +2358,13 @@ impl Paperflow {
                         });
                         if self.tool == Tool::Rotate {
                             ui.add_enabled_ui(!self.busy(), |ui| {
-                                ui.label(RichText::new("Clockwise").size(12.).color(muted()));
+                                ui.label(RichText::new(tr("Clockwise")).size(12.).color(muted()));
                                 for a in ["90", "180", "270"] {
                                     if animated_choice(ui, self.second == a, &format!("{a}°")) {
                                         self.second = a.into();
                                     }
                                 }
                             });
-                        } else {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(info.first_hint).size(12.).color(muted()),
-                                )
-                                .truncate(),
-                            )
-                            .on_hover_text(info.first_hint);
                         }
                     });
                 });
@@ -2234,9 +2380,9 @@ impl Paperflow {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(if self.tool.split() {
-                    "Save to"
+                    tr("Save to")
                 } else {
-                    "Save as"
+                    tr("Save as")
                 })
                 .size(13.)
                 .color(muted()),
@@ -2251,24 +2397,24 @@ impl Paperflow {
                     TextEdit::singleline(&mut self.output)
                         .margin(Margin::symmetric(8, 6))
                         .hint_text(if self.tool.split() {
-                            "Choose an output folder"
+                            tr("Choose an output folder")
                         } else {
-                            "Choose a new output PDF"
+                            tr("Choose a new output PDF")
                         }),
                 );
                 animated_outline(ui, &edit);
-                if secondary(ui, "Browse…", vec2(100., 34.), true) {
+                if secondary(ui, tr("Browse…"), vec2(100., 34.), true) {
                     self.output_dialog();
                 }
             });
-            if secondary(ui, "Activity", vec2(85., 34.), true) {
+            if secondary(ui, tr("Activity"), vec2(85., 34.), true) {
                 self.editor_activity_open = true;
                 self.activity_open = true;
             }
         });
         if self.editor_activity_open {
             let mut open = self.editor_activity_open;
-            egui::Window::new("Processing activity")
+            egui::Window::new(tr("Processing activity"))
                 .open(&mut open)
                 .default_width(520.)
                 .show(ctx, |ui| self.activity(ui));
@@ -2277,6 +2423,7 @@ impl Paperflow {
     }
     fn render(&mut self, ctx: &egui::Context) {
         set_night(self.dark);
+        set_vietnamese(self.vietnamese);
         if ctx.style().visuals.dark_mode != self.dark {
             apply_theme(ctx, self.dark);
         }
@@ -2398,6 +2545,15 @@ fn save_theme(dark: bool) {
     }
 }
 #[cfg(windows)]
+fn save_language(vi: bool) {
+    if let Some(path) = theme_path().map(|p| p.with_file_name("language.txt")) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, if vi { "vi" } else { "en" });
+    }
+}
+#[cfg(windows)]
 fn main() {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -2417,6 +2573,11 @@ fn main() {
             app.dark = theme_path()
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .is_some_and(|s| s.trim() == "dark");
+            app.vietnamese = theme_path()
+                .map(|p| p.with_file_name("language.txt"))
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .is_some_and(|s| s.trim() == "vi");
+            set_vietnamese(app.vietnamese);
             apply_theme(&cc.egui_ctx, app.dark);
             app.add_paths(std::env::args_os().skip(1).map(PathBuf::from));
             Ok(Box::new(app))

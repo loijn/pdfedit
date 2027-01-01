@@ -341,9 +341,9 @@ impl Comparison {
                 rect.center(),
                 Align2::CENTER_CENTER,
                 if self.working() {
-                    "Preparing actual output…"
+                    tr("Preparing actual output…")
                 } else {
-                    "Preview unavailable"
+                    tr("Preview unavailable")
                 },
                 FontId::proportional(13.),
                 muted(),
@@ -380,15 +380,15 @@ impl Comparison {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing = vec2(9., 8.);
                 ui.horizontal(|ui| {
-                    heading(ui, "Compression preview");
+                    heading(ui, tr("Compression preview"));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary(ui, "Close", vec2(68., 30.), true) {
+                        if secondary(ui, tr("Close"), vec2(68., 30.), true) {
                             close = true;
                         }
                     });
                 });
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("File").color(muted()).size(13.));
+                    ui.label(RichText::new(tr("File")).color(muted()).size(13.));
                     let before = self.selected;
                     let response = ui
                         .add_enabled_ui(!self.working(), |ui| {
@@ -433,25 +433,27 @@ impl Comparison {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if self.working() {
                             ui.add(egui::Spinner::new().size(18.).color(accent()));
-                            caption(ui, "Processing preview");
+                            caption(ui, tr("Processing preview"));
                         } else {
-                            caption(ui, "Temporary output only");
+                            caption(ui, tr("Temporary output only"));
                         }
                     });
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().interact_size.y = 28.;
                     if pdf {
-                        for (i, label) in [(0, "Lossless"), (1, "Balanced"), (2, "Maximum")] {
+                        for (i, label) in
+                            [(0, tr("Lossless")), (1, tr("Balanced")), (2, tr("Maximum"))]
+                        {
                             if animated_choice(ui, *preset == i, label) {
                                 *preset = i;
                             }
                         }
                     } else {
-                        if animated_choice(ui, !*lossy, "Lossless") {
+                        if animated_choice(ui, !*lossy, tr("Lossless")) {
                             *lossy = false;
                         }
-                        if animated_choice(ui, *lossy, "Adjust quality") {
+                        if animated_choice(ui, *lossy, tr("Adjust quality")) {
                             *lossy = true;
                         }
                         if *lossy {
@@ -463,14 +465,14 @@ impl Comparison {
                             animated_outline(ui, &response);
                         }
                     }
-                    animated_check(ui, strip, "Strip metadata");
+                    animated_check(ui, strip, tr("Strip metadata"));
                     let settings = options(pdf, *preset, *lossy, *quality, *strip);
                     let stale = self.ready.as_ref().is_none_or(|r| {
                         r.settings != settings || r.source != files[self.selected].path
                     });
                     if primary(
                         ui,
-                        "Update preview",
+                        tr("Update preview"),
                         vec2(128., 30.),
                         !self.working() && stale,
                     ) {
@@ -481,29 +483,29 @@ impl Comparison {
                 if let Some(p) = &self.ready {
                     if p.settings != settings {
                         ui.label(
-                            RichText::new("Settings changed — update preview to compare.")
+                            RichText::new(tr("Settings changed — update preview to compare."))
                                 .size(12.)
                                 .color(warning_ink()),
                         );
                     } else if matches!(settings.mode,Mode::Quality(q) if q<=45) {
                         ui.label(
-                            RichText::new("High compression may introduce visible artifacts.")
+                            RichText::new(tr("High compression may introduce visible artifacts."))
                                 .size(12.)
                                 .color(warning_ink()),
                         );
                     } else {
                         caption(
                             ui,
-                            "Compare the actual output at the same zoom and position.",
+                            tr("Compare the actual output at the same zoom and position."),
                         );
                     }
                 } else {
                     caption(
                         ui,
                         if self.working() {
-                            "Creating a temporary compressed copy…"
+                            tr("Creating a temporary compressed copy…")
                         } else {
-                            "Update preview to retry."
+                            tr("Update preview to retry.")
                         },
                     );
                 }
@@ -515,8 +517,9 @@ impl Comparison {
                         }
                         caption(
                             ui,
-                            format!(
+                            lf!(
                                 "Page {} / {}",
+                                "Trang {} / {}",
                                 if page_count > 0 { self.page + 1 } else { 0 },
                                 page_count
                             ),
@@ -539,7 +542,7 @@ impl Comparison {
                     ) {
                         self.set_zoom(self.zoom / 1.25);
                     }
-                    if animated_choice(ui, self.zoom == 1., "Fit") {
+                    if animated_choice(ui, self.zoom == 1., tr("Fit")) {
                         self.set_zoom(1.);
                     }
                     let px = self.pixel_zoom(ctx.pixels_per_point());
@@ -554,9 +557,9 @@ impl Comparison {
                     ) {
                         self.set_zoom(self.zoom * 1.25);
                     }
-                    caption(ui, format!("{:.0}% of fit", self.zoom * 100.));
+                    caption(ui, lf!("{:.0}% of fit", "{:.0}% khung", self.zoom * 100.));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        caption(ui, "Ctrl + wheel to zoom · Drag to pan")
+                        caption(ui, tr("Ctrl + wheel to zoom · Drag to pan"))
                     });
                 });
                 let panel = (width - 12.) * 0.5;
@@ -570,7 +573,7 @@ impl Comparison {
                         Layout::top_down(Align::Min),
                         |ui| {
                             ui.horizontal(|ui| {
-                                heading(ui, "Original");
+                                heading(ui, tr("Original"));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     caption(
                                         ui,
@@ -595,7 +598,7 @@ impl Comparison {
                         Layout::top_down(Align::Min),
                         |ui| {
                             ui.horizontal(|ui| {
-                                heading(ui, "Compressed");
+                                heading(ui, tr("Compressed"));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     caption(
                                         ui,
@@ -628,11 +631,11 @@ impl Comparison {
                         100. * (1. - b as f64 / a as f64)
                     };
                     let msg = if change > 0. {
-                        format!("{:.1}% smaller", change)
+                        lf!("{:.1}% smaller", "Giảm {:.1}%", change)
                     } else if change < 0. {
-                        format!("{:.1}% larger", -change)
+                        lf!("{:.1}% larger", "Tăng {:.1}%", -change)
                     } else {
-                        "Same file size".into()
+                        tr("Same file size").into()
                     };
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(msg).strong().color(if change >= 0. {
@@ -641,17 +644,20 @@ impl Comparison {
                             warning_ink()
                         }));
                         if let Some(p) = &self.ready {
-                            let detail =
-                                egui::Label::new(RichText::new(&p.note).size(12.).color(muted()))
-                                    .truncate();
-                            ui.add(detail).on_hover_text(&p.note);
+                            let detail = egui::Label::new(
+                                RichText::new(localize_message(&p.note))
+                                    .size(12.)
+                                    .color(muted()),
+                            )
+                            .truncate();
+                            ui.add(detail).on_hover_text(localize_message(&p.note));
                         }
                     });
                 }
                 if let Some(e) = &self.error {
                     ui.add(
                         egui::Label::new(
-                            RichText::new(format!("Preview: {e}"))
+                            RichText::new(lf!("Preview: {e}", "Bản xem: {e}"))
                                 .color(danger())
                                 .size(12.),
                         )

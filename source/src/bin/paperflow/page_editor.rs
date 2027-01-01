@@ -24,9 +24,9 @@ enum Zoom {
 impl Zoom {
     fn label(self) -> String {
         match self {
-            Self::FitPage => "Fit page".into(),
-            Self::FitWidth => "Fit width".into(),
-            Self::Free(factor) => format!("{:.0}% width", factor * 100.),
+            Self::FitPage => tr("Fit page").into(),
+            Self::FitWidth => tr("Fit width").into(),
+            Self::Free(factor) => lf!("{:.0}% width", "{:.0}% chiều ngang", factor * 100.),
         }
     }
 }
@@ -97,16 +97,16 @@ enum ListOrder {
 impl ListOrder {
     fn label(self) -> &'static str {
         match self {
-            Self::PageAsc => "Page ↑",
-            Self::PageDesc => "Page ↓",
-            Self::PartAsc => "Part ↑",
-            Self::PartDesc => "Part ↓",
-            Self::LargestPart => "Largest part",
-            Self::SmallestPart => "Smallest part",
-            Self::PartStarts => "Part starts only",
-            Self::KeptFirst => "Kept first",
-            Self::RemovedFirst => "Removed first",
-            Self::RotatedFirst => "Rotated first",
+            Self::PageAsc => tr("Page ↑"),
+            Self::PageDesc => tr("Page ↓"),
+            Self::PartAsc => tr("Part ↑"),
+            Self::PartDesc => tr("Part ↓"),
+            Self::LargestPart => tr("Largest part"),
+            Self::SmallestPart => tr("Smallest part"),
+            Self::PartStarts => tr("Part starts only"),
+            Self::KeptFirst => tr("Kept first"),
+            Self::RemovedFirst => tr("Removed first"),
+            Self::RotatedFirst => tr("Rotated first"),
         }
     }
 }
@@ -179,7 +179,11 @@ fn preview_nav_button(ui: &mut Ui, next: bool, enabled: bool) -> bool {
         Stroke::new(1.7_f32, color),
     ));
     response
-        .on_hover_text(if next { "Next page" } else { "Previous page" })
+        .on_hover_text(if next {
+            tr("Next page")
+        } else {
+            tr("Previous page")
+        })
         .clicked()
 }
 
@@ -648,16 +652,21 @@ impl PageEditor {
     }
     fn page_status(&self, i: usize) -> String {
         if self.custom() {
-            if self.kept[i] { "Keep" } else { "Remove" }.into()
+            if self.kept[i] {
+                tr("Keep")
+            } else {
+                tr("Remove")
+            }
+            .into()
         } else if self.mode == Some(Tool::Rotate) {
             let a = self.rotation(i);
             if a > 0 {
                 format!("{}°", a as u16 * 90)
             } else {
-                "Unchanged".into()
+                tr("Unchanged").into()
             }
         } else if let Some(part) = self.parts.get(i) {
-            format!("Part {part}")
+            lf!("Part {part}", "Phần {part}")
         } else {
             String::new()
         }
@@ -778,7 +787,7 @@ impl PageEditor {
                     egui::WidgetType::Checkbox,
                     !busy,
                     kept,
-                    format!("Keep page {}", i + 1),
+                    lf!("Keep page {}", "Giữ trang {}", i + 1),
                 )
             });
         }
@@ -848,7 +857,7 @@ impl PageEditor {
         p.text(
             label.left_center() + vec2(3., 0.),
             Align2::LEFT_CENTER,
-            format!("Page {}", i + 1),
+            lf!("Page {}", "Trang {}", i + 1),
             FontId::proportional(14.),
             ink(),
         );
@@ -861,30 +870,30 @@ impl PageEditor {
         );
         if custom {
             toggle.on_hover_text(if kept {
-                "Remove this page from the output"
+                tr("Remove this page from the output")
             } else {
-                "Keep this page in the output"
+                tr("Keep this page in the output")
             });
         }
-        hit.on_hover_text("Preview this page");
+        hit.on_hover_text(tr("Preview this page"));
     }
     fn page_list(&mut self, ui: &mut Ui, busy: bool) {
         ui.horizontal(|ui| {
-            heading(ui, "Pages");
+            heading(ui, tr("Pages"));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                caption(ui, format!("{} total", self.count()));
+                caption(ui, lf!("{} total", "Tổng {}", self.count()));
             });
         });
         if self.custom() {
             let keep = self.kept_count();
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(format!("{keep} kept"))
+                    RichText::new(lf!("{keep} kept", "Giữ {keep}"))
                         .strong()
                         .color(accent()),
                 );
                 ui.label(
-                    RichText::new(format!("{} removed", self.count() - keep))
+                    RichText::new(lf!("{} removed", "Bỏ {}", self.count() - keep))
                         .color(muted())
                         .size(13.),
                 );
@@ -898,9 +907,9 @@ impl PageEditor {
                 let available = ui.available_width() - 10.;
                 let enabled = !busy && self.count() > 0;
                 for (label, action, fraction) in [
-                    ("Keep all", 0, 0.32),
-                    ("Remove all", 1, 0.40),
-                    ("Invert", 2, 0.28),
+                    (tr("Keep all"), 0, 0.32),
+                    (tr("Remove all"), 1, 0.40),
+                    (tr("Invert"), 2, 0.28),
                 ] {
                     if secondary(ui, label, vec2(available * fraction, 32.), enabled) {
                         self.ordered_for = None;
@@ -915,7 +924,7 @@ impl PageEditor {
             });
         } else {
             ui.label(
-                RichText::new(&self.plan_message)
+                RichText::new(localize_message(&self.plan_message))
                     .size(12.5)
                     .color(accent())
                     .strong(),
@@ -926,18 +935,18 @@ impl PageEditor {
             caption(
                 ui,
                 if self.loading {
-                    "Reading PDF pages…"
+                    tr("Reading PDF pages…")
                 } else {
-                    "No pages loaded"
+                    tr("No pages loaded")
                 },
             );
             return;
         }
         ui.label(
             RichText::new(if self.custom() {
-                "Check to keep. Click to preview."
+                tr("Check to keep. Click to preview.")
             } else {
-                "Click any page to preview."
+                tr("Click any page to preview.")
             })
             .size(12.)
             .color(muted()),
@@ -948,7 +957,7 @@ impl PageEditor {
         }
         let before = self.list_order;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Sort / view").size(12.).color(muted()));
+            ui.label(RichText::new(tr("Sort / view")).size(12.).color(muted()));
             let combo = egui::ComboBox::from_id_salt("split-list-sort")
                 .selected_text(self.list_order.label())
                 .width((ui.available_width() - 8.).max(80.))
@@ -1020,7 +1029,7 @@ impl PageEditor {
                 self.select(self.selected + 1, true);
             }
             if n > 0 {
-                ui.label("Page");
+                ui.label(tr("Page"));
                 let mut page = self.selected + 1;
                 let edit = ui
                     .add_sized(
@@ -1030,14 +1039,14 @@ impl PageEditor {
                             .speed(1.)
                             .update_while_editing(false),
                     )
-                    .on_hover_text("Enter a page number or drag to navigate");
+                    .on_hover_text(tr("Enter a page number or drag to navigate"));
                 animated_outline(ui, &edit);
                 if edit.changed() {
                     self.select(page - 1, true);
                 }
                 caption(ui, format!("/ {n}"));
             } else {
-                caption(ui, "Page preview");
+                caption(ui, tr("Page preview"));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let combo = egui::ComboBox::from_id_salt("page-preview-zoom")
@@ -1088,21 +1097,25 @@ impl PageEditor {
                 ui.label(
                     RichText::new(if self.custom() {
                         if kept {
-                            "Included in output".to_string()
+                            tr("Included in output").to_string()
                         } else {
-                            "Excluded from output".to_string()
+                            tr("Excluded from output").to_string()
                         }
                     } else if self.mode == Some(Tool::Rotate) {
                         let a = self.rotation(self.selected);
                         if a == 0 {
-                            "Unchanged orientation".into()
+                            tr("Unchanged orientation").into()
                         } else {
-                            format!("{}° clockwise preview", a as u16 * 90)
+                            lf!(
+                                "{}° clockwise preview",
+                                "Xoay {}° theo chiều kim đồng hồ",
+                                a as u16 * 90
+                            )
                         }
                     } else if let Some(p) = self.parts.get(self.selected) {
-                        format!("Output part {p}")
+                        lf!("Output part {p}", "Phần đầu ra {p}")
                     } else {
-                        "Source page".to_string()
+                        tr("Source page").to_string()
                     })
                     .size(12.)
                     .color(color),
@@ -1113,11 +1126,11 @@ impl PageEditor {
                             if (self.pending.is_some() || self.detail_status)
                                 && self.textures.contains_key(&self.selected)
                             {
-                                "Sharpening preview…"
+                                tr("Sharpening preview…")
                             } else if self.detail_warning.is_some() {
-                                "Detail fallback active"
+                                tr("Detail fallback active")
                             } else {
-                                "Ctrl + wheel to zoom"
+                                tr("Ctrl + wheel to zoom")
                             },
                         )
                         .size(12.)
@@ -1126,20 +1139,20 @@ impl PageEditor {
                     .on_hover_text(
                         self.detail_warning
                             .as_deref()
-                            .unwrap_or("Hold Ctrl and scroll over the page to zoom"),
+                            .unwrap_or(tr("Hold Ctrl and scroll over the page to zoom")),
                     );
                 });
             });
             ui.spacing_mut().interact_size.y = row_height;
         } else if let Some(error) = &self.error {
-            label_trunc(ui, error, danger(), 12.);
+            label_trunc(ui, localize_message(error), danger(), 12.);
         } else {
             caption(
                 ui,
                 if self.loading {
-                    "Reading PDF…"
+                    tr("Reading PDF…")
                 } else {
-                    "Open a PDF to inspect its pages."
+                    tr("Open a PDF to inspect its pages.")
                 },
             );
         }
@@ -1168,9 +1181,9 @@ impl PageEditor {
                 viewport.center(),
                 Align2::CENTER_CENTER,
                 if self.loading {
-                    "Reading PDF…"
+                    tr("Reading PDF…")
                 } else {
-                    "No page to preview"
+                    tr("No page to preview")
                 },
                 FontId::proportional(16.),
                 muted(),
@@ -1269,9 +1282,9 @@ impl PageEditor {
             let text = if self.requests.is_none()
                 || self.failed.iter().any(|(i, _)| *i == self.selected) && self.pending.is_none()
             {
-                "Preview unavailable"
+                tr("Preview unavailable")
             } else {
-                "Rendering page…"
+                tr("Rendering page…")
             };
             child.painter().text(
                 viewport.center(),
